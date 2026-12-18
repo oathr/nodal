@@ -78,7 +78,7 @@ private:
 
     std::vector<std::atomic<float>*> raw_;
     std::vector<float> values_;
-    void setValues(const std::vector<float>& plainValues);  // all but the locked ones, as gestures
+    void setValues(const std::vector<float>& plainValues);  // all but the locked ones
     void setLocksFromText(const juce::String& text);
     std::set<std::string> locks_;
     int diceRolls_ = 0;

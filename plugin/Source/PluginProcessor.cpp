@@ -206,9 +206,7 @@ void NodalProcessor::setValues(const std::vector<float>& values) {
         if (auto* param = apvts.getParameter(specs[i].id.c_str())) {
             const float to = param->convertTo0to1(values[i]);
             if (std::abs(param->getValue() - to) < 1.0e-7f) continue;
-            param->beginChangeGesture();
             param->setValueNotifyingHost(to);
-            param->endChangeGesture();
         }
     }
 }
