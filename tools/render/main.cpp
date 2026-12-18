@@ -179,7 +179,11 @@ void measureCpu() {
                                {"preset 0 (2 voices)", Setup(0)},
                                {"8 voices, formant, breath, spread", Setup(0).set("voices", 7).set("formant", 1.0f).set("breath", 1.0f).set("spread", 0.7f)},
                                {"8 voices + LADDER filter, res 90 %", Setup(0).set("voices", 7).set("formant", 1.0f).set("breath", 1.0f).set("filter_type", 1.0f).set("filter_res", 0.9f)
-                                                                       .set("filter_drive", 0.5f).set("drive", 0.5f).set("tone", 0.6f).set("sub", 0.8f)}};
+                                                                       .set("filter_drive", 0.5f).set("drive", 0.5f).set("tone", 0.6f).set("sub", 0.8f)},
+                               {"worst: NOTES, 16 voices x 2, all on", Setup(0).set("voices", 7).set("formant", 1.0f).set("breath", 1.0f).set("filter_type", 1.0f).set("filter_res", 0.9f)
+                                                                       .set("drive", 0.5f).set("tone", 0.6f).set("sub", 0.8f).set("articulation", 1.0f).set("note_release", 1.0f)
+                                                                       .set("harm1_on", 1.0f).set("harm2_on", 1.0f).set("harm3_on", 1.0f).set("mod1_source", 1.0f).set("mod1_target", 2.0f)
+                                                                       .set("mod2_source", 5.0f).set("mod2_target", 3.0f).set("delay_mix", 0.5f).set("reverb_mix", 0.5f)}};
     {
         Stereo in = voiceLike(48000.0f, {48, 55, 60, 62, 67, 72, 0, 64}, 1.25f, -12.0f);
         Analyzer an;
@@ -362,6 +366,197 @@ void measureFilter() {
     }
 }
 
+// v0.3: HARMONY in key, COMPRESS, DELAY time, REVERB decay, everything at once stays finite.
+Stereo harmonicTone(float rate, float midi, float seconds, float levelDb) {
+    Stereo a;
+    a.sampleRate = rate;
+    a.resize(size_t(seconds * rate));
+    const float f = midiToHz(midi), g = dbToGain(levelDb);
+    for (size_t i = 0; i < a.size(); ++i) {
+        float s = 0.0f;
+        for (int h = 1; h <= 8; ++h) s += std::sin(kTwoPi * float(h) * f * float(i) / rate) / float(h);
+        a.left[i] = a.right[i] = 0.5f * g * s * std::min(1.0f, float(i) / (0.01f * rate));
+    }
+    return a;
+}
+void measureV03() {
+    const float rate = 48000.0f;
+    std::printf("\n== HARMONY (A3 played; voices read after 0.5 s) ==\n");
+    struct H { const char* name; float quantize, key; };
+    for (const H h : {H{"QUANTIZE off", 0.0f, 0.0f}, H{"A minor", 3.0f, 9.0f}, H{"A major", 2.0f, 9.0f}}) {
+        Engine e;
+        e.prepare(rate);
+        e.setSettings(Setup(0).set("quantize", h.quantize).set("key", h.key).set("harm1_on", 1.0f).set("harm1_semi", params::tHarmony(4.0f))
+                          .set("harm2_on", 1.0f).set("harm2_semi", params::tHarmony(7.0f)).set("harm3_on", 1.0f).set("harm3_semi", params::tHarmony(-12.0f)).settings());
+        Stereo in = harmonicTone(rate, 57.0f, 0.6f, -12.0f);
+        render(e, in);
+        std::printf("  %-13s played %.2f, harmonies +4 -> %.2f, +7 -> %.2f, -12 -> %.2f\n", h.name, e.readout().groupMidi[0].load(), e.readout().groupMidi[1].load(),
+                    e.readout().groupMidi[2].load(), e.readout().groupMidi[3].load());
+    }
+
+    std::printf("\n== COMPRESS (A3 at -36 and -6 dBFS, wet level) ==\n");
+    for (const float t : {0.0f, params::tCompress(2.0f), params::tCompress(4.0f), params::tCompress(10.0f)}) {
+        double db[2];
+        int k = 0;
+        for (const float lvl : {-36.0f, -6.0f}) {
+            Engine e;
+            e.prepare(rate);
+            e.setSettings(Setup(0).set("compress", t).set("breath", 0.0f).settings());
+            Stereo in = harmonicTone(rate, 57.0f, 1.0f, lvl);
+            render(e, in);
+            db[k++] = 20.0 * std::log10(rms(in.left, size_t(0.5f * rate), in.size()) + 1e-12);
+        }
+        std::printf("  ratio %4.1f:1  quiet %6.1f dB, loud %6.1f dB, spread %5.1f dB (input 30.0)\n", params::compressRatio(t), db[0], db[1], db[1] - db[0]);
+    }
+
+    std::printf("\n== DELAY (impulse, feedback 50 %%) / REVERB (impulse, decay as set) ==\n");
+    for (const float seconds : {0.1f, 0.375f, 1.5f}) {
+        StereoDelay d;
+        d.prepare(rate);
+        d.set(seconds, 0.5f, false, 1.0f);
+        std::vector<float> outL(size_t(4.0f * rate));
+        for (size_t i = 0; i < outL.size(); ++i) {
+            float l, r;
+            for (int settle = 0; settle < (i == 0 ? 20000 : 0); ++settle) d.process(0.0f, 0.0f, l, r);  // the time ramp settles
+            d.process(i == 0 ? 1.0f : 0.0f, i == 0 ? 1.0f : 0.0f, l, r);
+            outL[i] = l;
+        }
+        size_t first = 0;
+        for (size_t i = 1; i < outL.size(); ++i) if (std::abs(outL[i]) > std::abs(outL[first])) first = i;
+        size_t second = first + size_t(0.5f * seconds * rate);
+        for (size_t i = second; i < std::min(outL.size(), first + size_t(1.5f * seconds * rate)); ++i) if (std::abs(outL[i]) > std::abs(outL[second])) second = i;
+        std::printf("  delay %6.1f ms: first repeat at %6.1f ms, second %6.1f ms later, ratio %5.1f dB\n", seconds * 1000.0f, float(first) / rate * 1000.0f,
+                    float(second - first) / rate * 1000.0f, 20.0f * std::log10(std::abs(outL[second]) / std::abs(outL[first])));
+    }
+    for (const float decay : {1.0f, 3.0f, 8.0f}) {
+        Reverb rv;
+        rv.prepare(rate);
+        rv.set(0.6f, decay, 0.0f, 0.0f);
+        std::vector<double> e2(size_t((decay * 1.5f + 1.0f) * rate));
+        bool finite = true;
+        for (size_t i = 0; i < e2.size(); ++i) {
+            float l, r;
+            rv.process(i < 8 ? 1.0f : 0.0f, i < 8 ? 1.0f : 0.0f, l, r);
+            finite = finite && std::isfinite(l) && std::isfinite(r);
+            e2[i] = double(l) * l + double(r) * r;
+        }
+        // Schroeder: backwards integration; RT60 from the -5 .. -25 dB slope.
+        for (size_t i = e2.size() - 1; i-- > 0;) e2[i] += e2[i + 1];
+        size_t a = 0, b = 0;
+        for (size_t i = 0; i < e2.size(); ++i) {
+            const double db = 10.0 * std::log10(e2[i] / e2[0]);
+            if (a == 0 && db < -5.0) a = i;
+            if (b == 0 && db < -25.0) b = i;
+        }
+        std::printf("  reverb decay %4.1f s: RT60 %5.2f s%s\n", decay, b > a ? 3.0f * float(b - a) / rate : 0.0f, finite ? "" : "  NOT FINITE");
+    }
+
+    std::printf("\n== ARTICULATION switched while playing (FOLLOW, NOTES, FOLLOW; long held notes) ==\n");
+    {
+        Stereo in = voiceLike(rate, {57, 62, 64, 60, 65, 67}, 1.0f, -18.0f);
+        Stereo ref = in;
+        Engine e, f;
+        e.prepare(rate);
+        f.prepare(rate);
+        Setup base = Setup(0).set("note_release", params::tDecay(2.0));  // a long tail, to catch one that never ends
+        f.setSettings(base.settings());
+        render(f, ref);
+        const size_t third = in.size() / 3;
+        for (int part = 0; part < 3; ++part) {
+            e.setSettings(Setup(base).set("articulation", part == 1 ? 1.0f : 0.0f).settings());
+            for (size_t at = part * third; at < (part == 2 ? in.size() : (part + 1) * third); at += 256) {
+                const int n = int(std::min<size_t>(256, in.size() - at));
+                e.process(in.left.data() + at, in.right.data() + at, n);
+            }
+        }
+        const char* names[3] = {"FOLLOW", "NOTES ", "FOLLOW"};
+        for (int part = 0; part < 3; ++part) {
+            const size_t a = part * third + size_t(0.3f * rate), b = (part + 1) * third;
+            std::printf("  %s  %+5.1f dB against FOLLOW throughout\n", names[part], 20.0 * std::log10(rms(in.left, a, b) / (rms(ref.left, a, b) + 1e-12) + 1e-12));
+        }
+    }
+
+    std::printf("\n== Everything on (NOTES, 3 harmonies, 2 mods, delay, reverb; noise, silence, a phrase) ==\n");
+    for (const float rate2 : {44100.0f, 96000.0f}) {
+        Engine e;
+        e.prepare(rate2);
+        Setup all = Setup(0).set("voices", 7).set("articulation", 1.0f).set("harm1_on", 1.0f).set("harm2_on", 1.0f).set("harm3_on", 1.0f).set("mod1_source", 2.0f)
+                        .set("mod1_target", 1.0f).set("mod1_amount", 1.0f).set("mod2_source", 7.0f).set("mod2_target", 6.0f).set("mod2_amount", 0.0f)
+                        .set("delay_mix", 1.0f).set("delay_feedback", 1.0f).set("reverb_mix", 1.0f).set("reverb_decay", 1.0f).set("compress", 1.0f).set("input_gain", 1.0f);
+        e.setSettings(all.settings());
+        Stereo in = voiceLike(rate2, {48, 55, 60, 62, 67, 72, 0, 64}, 0.5f, -6.0f);
+        Rng rng;
+        for (size_t i = 0; i < in.size() / 4; ++i) in.left[i] = in.right[i] = rng.bipolar();
+        render(e, in, 64);
+        float peak = 0.0f;
+        bool finite = true;
+        for (size_t i = 0; i < in.size(); ++i) {
+            finite = finite && std::isfinite(in.left[i]) && std::isfinite(in.right[i]);
+            peak = std::max({peak, std::abs(in.left[i]), std::abs(in.right[i])});
+        }
+        std::printf("  %6.0f Hz: %s, peak %.3f%s\n", rate2, finite ? "finite" : "NOT FINITE", peak, peak <= 1.0f ? "" : "  OVER");
+    }
+}
+
+// ATTACKS: plucked notes with leaps (5 to 12 semitones). After each attack, how long the
+// synth sounds on a wrong pitch (more than a semitone from the new note while it is within
+// 20 dB of its peak), and how loud that wrong part is: FOLLOW as in 0.2 (STEADY not restarted
+// at an attack), FOLLOW now, NOTES.
+void measureAttacks() {
+    std::printf("\n== ATTACKS (plucked notes, leaps of 5 - 12 st, 48 kHz, ALIGNED) ==\n");
+    const float rate = 48000.0f, noteS = 0.4f;
+    const std::vector<float> line = {57, 64, 52, 69, 60, 72, 55, 67, 59, 71, 62, 50};
+    Stereo in;
+    in.sampleRate = rate;
+    in.resize(size_t(noteS * rate * float(line.size())));
+    double phase = 0.0;
+    for (size_t i = 0; i < in.size(); ++i) {
+        const float t = float(i) / rate;
+        const size_t k = std::min(line.size() - 1, size_t(t / noteS));
+        const float local = t - float(k) * noteS, f = midiToHz(line[k]);
+        phase += double(f / rate);
+        phase -= std::floor(phase);
+        float s = 0.0f;
+        for (int h = 1; h <= 10 && h * f < 0.45f * rate; ++h) s += std::sin(kTwoPi * float(h) * float(phase)) * std::exp(-0.4f * float(h - 1)) / float(h);
+        const float env = std::min(1.0f, local / 0.002f) * std::exp(-local / 0.25f);
+        in.left[i] = in.right[i] = 0.4f * s * env;
+    }
+    struct Case { const char* name; bool notes, restart; };
+    for (const Case c : {Case{"FOLLOW, 0.2 (no restart)", false, false}, Case{"FOLLOW", false, true}, Case{"NOTES", true, true}}) {
+        Engine e;
+        e.prepare(rate);
+        e.setRestartOnOnset(c.restart);
+        e.setSettings(Setup(0).set("glide", 0.0f).set("articulation", c.notes ? 1.0f : 0.0f).set("attack", params::tAttack(0.005f)).settings());
+        Stereo out = in;
+        const int latency = e.latencySamples();
+        std::vector<std::pair<float, float>> track;  // (synth note, output level) every 64 samples
+        for (size_t at = 0; at + 64 <= out.size(); at += 64) {
+            e.process(out.left.data() + at, out.right.data() + at, 64);
+            double p = 0.0;
+            for (size_t i = at; i < at + 64; ++i) p += double(out.left[i]) * out.left[i];
+            track.push_back({e.readout().midi[0].load(), float(std::sqrt(p / 64.0))});
+        }
+        double wrongMs = 0.0, wrongEnergy = 0.0, rightEnergy = 0.0, worst = 0.0;
+        for (size_t k = 1; k < line.size(); ++k) {
+            const size_t from = (size_t(float(k) * noteS * rate) + size_t(latency)) / 64, to = std::min(track.size(), from + size_t(0.15f * rate / 64));
+            float peak = 1.0e-9f;
+            for (size_t i = from; i < to; ++i) peak = std::max(peak, track[i].second);
+            double wrong = 0.0;
+            for (size_t i = from; i < to; ++i) {
+                const bool off = std::abs(track[i].first - line[k]) > 1.0f;
+                const double e2 = double(track[i].second) * track[i].second;
+                if (off && track[i].second > 0.1f * peak) wrong += 64.0 / rate * 1000.0;
+                (off ? wrongEnergy : rightEnergy) += e2;
+            }
+            wrongMs += wrong;
+            worst = std::max(worst, wrong);
+        }
+        const int notes = int(line.size()) - 1;
+        std::printf("  %-26s wrong pitch after an attack: %5.1f ms on average, %5.1f ms at worst; its share of the attacks' energy %5.1f %%\n", c.name, wrongMs / notes,
+                    worst, 100.0 * wrongEnergy / (wrongEnergy + rightEnergy + 1e-30));
+    }
+}
+
 // STEADY: a sung line with quick round trips (an octave, a fifth, 10 .. 45 ms) and real leaps.
 // Counts the round trips that reach the synth and how late the real leaps arrive.
 void measureSteady() {
@@ -498,6 +693,8 @@ int main(int argc, char** argv) {
         measurePresets();
         measurePresetBreath();
         measureFilter();
+        measureAttacks();
+        measureV03();
         measureSteady();
         measureRange();
         measureSafety();

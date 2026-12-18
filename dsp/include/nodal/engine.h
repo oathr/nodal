@@ -4,19 +4,27 @@
 
 #include "analyzer.h"
 #include "filter.h"
+#include "fx.h"
 #include "wavetable.h"
 
 namespace nodal {
 
 // NODAL: the input is cut into hops (~5.3 ms); each hop is analysed (pitch, loudness,
-// spectral envelope, brightness) and drives up to 8 wavetable voices.
+// spectral envelope, brightness) and drives the wavetable voices.
 //  - Every voice rebuilds its single cycle once per hop from the table's spectra: only the
 //    harmonics under Nyquist for its pitch (band-limited by construction), optionally
 //    shaped by the input's formants. The new cycle is crossfaded in over the hop.
-//  - SPRAY: each voice reads its own moment of the past (up to 2 s), grain by grain, so a
-//    phrase becomes a cloud of its own notes. FREEZE holds one moment.
-//  - The level follows the input sample by sample (envelope follower): articulation and
-//    dynamics stay the performer's.
+//  - ARTICULATION: FOLLOW plays one continuous line whose level is the input's, sample by
+//    sample (the performer's own articulation). NOTES cuts the playing into notes: an attack
+//    (a jump of the level) or a change of pitch starts a new note, which waits for its pitch
+//    to be known before it sounds (no attack on the previous pitch), then plays its own
+//    ADSR; the note before releases underneath it (two layers). Inside a note the pitch still
+//    follows the playing (bends, vibrato), as a synth driven by MPE would.
+//  - HARMONY: up to three more voices at fixed intervals, snapped to the scale when QUANTIZE
+//    is on (in key, as a harmonizer).
+//  - INPUT gain and COMPRESS shape what the synth hears; TUNE is how hard QUANTIZE pulls.
+//  - MOD: two modulators (LFO, the note's envelope, the input's level or brightness) on nine
+//    destinations. DELAY and REVERB on the synth, at the end.
 // Latency: ALIGNED delays the dry and the envelope by half an analysis window (1024 samples
 // at 48 kHz, reported to the host), so the synth sits on the notes; LIVE adds none.
 // QUANTIZE: Off, Chromatic, then the scales of Ableton Live's list, in its order. Degrees in
@@ -86,22 +94,51 @@ inline std::array<int, 12> scaleDegrees(int s) {
 // tilt), INPUT (the input's own spectrum, tilt included: the darkest).
 enum class BreathMode { Flute = 0, Air, Whisper, Input };
 
+// MOD sources and destinations.
+enum class ModSource { Off = 0, Sine, Triangle, Saw, Square, Random, NoteEnv, Level, Brightness };
+enum class ModTarget { None = 0, Pitch, Position, Cutoff, Resonance, Formant, Level, Drive, Breath, Detune };
+constexpr int kModSources = 9, kModTargets = 10;
+
+struct Harmony {
+    bool on = false;
+    float semitones = 7.0f;  // from the played note (snapped to the scale when QUANTIZE is on)
+    float level = 0.7f;
+    float pan = 0.0f;        // -1 .. 1
+};
+struct ModSlot {
+    int source = 0, target = 0;  // ModSource, ModTarget
+    float rateHz = 1.0f;
+    float amount = 0.0f;         // -1 .. 1
+};
+
 struct Settings {
     float mix = 1.0f, outputGain = 1.0f;
     bool aligned = true;
+    // INPUT
+    float inputGainDb = 0.0f, compress = 1.0f;  // COMPRESS: ratio (1 = off)
+    // PITCH
     bool fixedPitch = false;
     float transpose = 0.0f;  // semitones, fine included
     int quantize = 0, key = 0;
+    float tune = 1.0f;       // how far QUANTIZE pulls: 0 the pitch as played, 1 on the note
     float fixedNote = 48.0f, glideS = 0.02f;
     float rangeLow = 12.0f, rangeHigh = 108.0f;  // RANGE (MIDI notes): octaves folded inside; C0..C8 = off
+    // NOTES
+    int articulation = 0;    // 0 FOLLOW, 1 NOTES
+    bool legato = false;     // NOTES: a change of pitch without an attack glides instead of starting a note
+    float attackS = 0.01f, decayS = 0.4f, sustain = 0.8f, noteReleaseS = 0.35f;
+    float dynamics = 0.5f;   // NOTES: 0 every note at its attack's level, 1 the playing's level throughout
+    std::array<Harmony, 3> harmony{};
+    // TABLE, UNISON
     int table = 0;  // factory index, or FactoryTables::count() for the user table
     float position = 0.25f, track = 0.0f, formant = 0.5f, formantShift = 0.0f;
     int voices = 3;
     float detuneCents = 12.0f, wtSpread = 0.15f, width = 0.6f;
-    float sprayS = 0.0f, grainS = 0.12f;
     bool freeze = false;
+    // DYNAMICS
     float releaseS = 0.12f, gateDb = -60.0f, voiced = 0.5f, threshold = 0.15f;
     float steadyS = 0.04f;  // STEADY: round trips shorter than this are not followed
+    // COLOR
     float sub = 0.0f, breath = 0.15f, toneHz = 0.0f, drive = 0.0f;
     int breathMode = 0;  // BreathMode
     // FILTER: model (Filter::Model, 0 = off), response, cutoff, resonance, drive; KEY 0..1:
@@ -109,17 +146,28 @@ struct Settings {
     // the playing's level opens (+) or closes (-) the filter, up to 5 octaves.
     int filterModel = 0, filterMode = 0;
     float filterHz = 2000.0f, filterRes = 0.3f, filterDrive = 0.0f, filterKey = 0.5f, filterEnv = 0.0f;
+    // MOD
+    std::array<ModSlot, 2> mod{};
+    // FX: sends on the synth (0 = off, nothing computed)
+    float delayMix = 0.0f, delayS = 0.375f, delayFeedback = 0.35f, delayTone = 0.6f;
+    bool delayPingPong = true, delaySync = false;
+    float delayBeats = 0.75f;  // SYNC: quarter notes (1/8. by default)
+    float reverbMix = 0.0f, reverbSize = 0.6f, reverbDecayS = 3.0f, reverbDamp = 0.4f, reverbPreS = 0.02f;
 };
 
 class Engine {
 public:
-    static constexpr int kMaxVoices = 8;
+    static constexpr int kMaxVoices = 8;        // UNISON
+    static constexpr int kLayerVoices = 16;     // unison x (1 + harmonies), at most
+    static constexpr int kGroups = 4;           // the played note and three harmonies
     static constexpr int kCycle = 1024;
 
     void prepare(float sampleRate) {
         sampleRate_ = sampleRate;
         analyzer_.prepare(sampleRate);
         filter_.prepare(sampleRate);
+        delayFx_.prepare(sampleRate);
+        reverbFx_.prepare(sampleRate);
         analyzer_.setThreshold(settings_.threshold);
         analyzer_.setSteady(settings_.steadyS);  // its window is counted in frames: depends on the rate
         hop_ = analyzer_.hop();
@@ -157,13 +205,29 @@ public:
         outCoef_ = smoothingCoef(0.15f, sampleRate);
         crestCoef_ = smoothingCoef(0.1f, sampleRate);
         crestReleaseCoef_ = smoothingCoef(0.05f, sampleRate);
+        onsetFastAttack_ = smoothingCoef(0.0005f, sampleRate);
+        onsetFastRelease_ = smoothingCoef(0.015f, sampleRate);
+        onsetSlowCoef_ = smoothingCoef(0.04f, sampleRate);
+        onsetHoldoff_ = int(0.06f * sampleRate);
+        duckCoef_ = smoothingCoef(0.02f, sampleRate);
         reset();
     }
 
     void reset() {
         analyzer_.reset();
-        for (auto& v : voices_) v = Voice{};
-        for (auto& v : voices_) v.reset();
+        for (auto& l : layers_) {
+            for (auto& v : l.voices) v = Voice{};
+            for (auto& v : l.voices) v.reset();
+            l.env = Adsr{};
+            l.on = l.live = l.glide = false;
+            l.velocity = 0.0f;
+            l.age = 0;
+            l.count = 0;
+            l.cap = 1.0e9f;
+            l.duck = 1.0f;
+            l.damped = false;
+        }
+        current_ = 0;
         for (auto& o : noiseOla_) std::fill(o.begin(), o.end(), 0.0f);
         for (auto& d : delay_) std::fill(d.begin(), d.end(), 0.0f);
         noiseRead_ = 0;
@@ -174,12 +238,22 @@ public:
         gateStart_ = gateEnd_ = 0.0f;
         voicedStart_ = voicedEnd_ = 1.0f;
         breathStart_ = breathEnd_ = 0.0f;
+        modGainStart_ = modGainEnd_ = 1.0f;
         subPhase_ = 0.0;
         tone_[0] = tone_[1] = {};
         filter_.reset();
         filterTick_ = 0;
         filterOct_ = -1.0f;
         filterModelNow_ = -1;
+        delayFx_.reset();
+        reverbFx_.reset();
+        onsetFast_ = onsetSlow_ = 0.0f;
+        sinceOnset_ = 1 << 30;
+        onset_ = false;
+        pendingHops_ = changeHops_ = quietHops_ = 0;
+        for (auto& p : lfoPhase_) p = 0.0f;
+        for (auto& r : lfoHold_) r = 0.0f;
+        inPeak_ = 0.0f;
         frozen_ = false;
         mixNow_ = settings_.mix;
         outNow_ = settings_.outputGain;
@@ -192,7 +266,16 @@ public:
         analyzer_.setThreshold(s.threshold);
         analyzer_.setSteady(s.steadyS);
         releaseCoef_ = smoothingCoef(std::max(0.005f, s.releaseS), sampleRate_);
+        inGain_ = dbToGain(std::clamp(s.inputGainDb, -24.0f, 36.0f));
+        for (auto& l : layers_) l.env.set(s.attackS, s.decayS, s.sustain, s.noteReleaseS, sampleRate_);
     }
+    // The host's tempo, for DELAY SYNC.
+    void setTempo(float bpm) {
+        bpm_ = std::clamp(bpm, 20.0f, 400.0f);
+        readout_.bpm.store(bpm_, std::memory_order_relaxed);
+    }
+    // For the measurements only: the attacks restart STEADY (on by default).
+    void setRestartOnOnset(bool on) { restartOnOnset_ = on; }
     // Any thread. The audio thread reads the pointer once per hop and is done with it within
     // that hop, so the caller keeps the previous table alive a little longer (see the
     // processor's retired list) and the swap needs no lock and no dropout.
@@ -212,9 +295,12 @@ public:
     void process(float* left, float* right, int numSamples) {
         const Settings& s = settings_;
         const int delay = s.aligned ? analyzer_.windowSize() / 2 : 0;
+        const bool notes = s.articulation == 1;
+        const bool compress = s.compress > 1.001f;
+        const bool fxDelay = s.delayMix > 0.0f || !delayFx_.idle(), fxReverb = s.reverbMix > 0.0f || !reverbFx_.idle();
         for (int n = 0; n < numSamples; ++n) {
             const float inL = left[n], inR = right[n];
-            if (analyzer_.push(0.5f * (inL + inR)) || needsFirstHop_) hopUpdate();
+            if (analyzer_.push(0.5f * (inL + inR) * inGain_) || needsFirstHop_) hopUpdate();
 
             // The present: the input, delayed in ALIGNED mode so it meets its own analysis.
             delay_[0][size_t(delayWrite_)] = inL;
@@ -227,54 +313,97 @@ public:
             // Envelope follower: fast peak, chosen release, then a 6 ms smoother (no ripple).
             // The peak becomes an RMS through the input's own crest factor (over ~100 ms):
             // a sine and a spiky voice both come out at their own RMS.
-            const float mono = 0.5f * (dryL + dryR), a = std::abs(mono);
+            const float mono = 0.5f * (dryL + dryR) * inGain_, a = std::abs(mono);
             peak_ += (a > peak_ ? attackCoef_ : releaseCoef_) * (a - peak_);
             crestPeak_ += (a > crestPeak_ ? attackCoef_ : crestReleaseCoef_) * (a - crestPeak_);
             crestPower_ += crestCoef_ * (mono * mono - crestPower_);
             crestPeakAvg_ += crestCoef_ * (crestPeak_ - crestPeakAvg_);
             amp_ += ampSmoothCoef_ * (crest_ * peak_ - amp_);
+            inPeak_ = std::max(inPeak_, a);
+
+            // Attacks: a fast envelope jumping 7 dB over a slow one, loud enough, 60 ms apart.
+            onsetFast_ += (a > onsetFast_ ? onsetFastAttack_ : onsetFastRelease_) * (a - onsetFast_);
+            onsetSlow_ += onsetSlowCoef_ * (a - onsetSlow_);
+            if (++sinceOnset_ > onsetHoldoff_ && onsetFast_ > 2.2f * onsetSlow_ + 1.0e-5f && onsetFast_ > gateLin_) {
+                if (!onset_ && notes) {
+                    Layer& held = layers_[size_t(current_)];
+                    held.cap = levelNow_;
+                    held.damped = true;
+                }
+                onset_ = true;
+                pendingHops_ = 0;
+                sinceOnset_ = 0;
+            }
 
             const float w = std::min(1.0f, float(hopPos_) * invHop_);
             ++hopPos_;
             const float gate = gateStart_ + (gateEnd_ - gateStart_) * w;
-            const float level = amp_ * gate;
+            // COMPRESS: the level in dB pulled towards -18 dBFS by the ratio (louder notes down,
+            // quieter ones up), the quietest left alone (no noise brought up).
+            float followed = amp_;
+            if (compress && amp_ > 1.0e-7f) followed = dbToGain(compressDb(gainToDb(amp_)));
+            const float level = followed * gate;
+            levelNow_ = level;
 
             float synthL = 0.0f, synthR = 0.0f;
-            if (level > 1.0e-7f) {
-                for (int v = 0; v < activeVoices_; ++v) {
-                    Voice& vo = voices_[size_t(v)];
-                    const float x = float(vo.phase) * float(kCycle);
-                    const int i = std::min(kCycle - 1, int(x));
-                    const float t = x - float(i);
-                    const float* c = vo.current() + i;
-                    const float* p = vo.previous() + i;
-                    const float now = hermite(c[0], c[1], c[2], c[3], t);
-                    const float before = hermite(p[0], p[1], p[2], p[3], t);
-                    const float g = vo.gainStart + (vo.gainEnd - vo.gainStart) * w;
-                    const float sample = (before + w * (now - before)) * g;
-                    synthL += sample * vo.panL;
-                    synthR += sample * vo.panR;
-                    vo.advance(vo.incStart + (vo.incEnd - vo.incStart) * w);
+            for (int li = 0; li < 2; ++li) {
+                Layer& layer = layers_[size_t(li)];
+                if (!layer.live) continue;
+                float amp = level;
+                if (notes) {
+                    // An attack whose pitch is not known yet: the note sounding now does not take
+                    // its loudness (it would play the new attack on its own, wrong, pitch).
+                    // A re-attack damps the note it interrupts (a string plucked again), which never
+                    // takes the new attack's loudness.
+                    layer.duck += (layer.damped ? -duckCoef_ * layer.duck : duckCoef_ * (1.0f - layer.duck));
+                    const float e = layer.env.next();
+                    if (!layer.env.active()) {
+                        layer.live = false;
+                        continue;
+                    }
+                    amp = e * layer.duck * std::min(layer.cap, s.dynamics * level + (1.0f - s.dynamics) * layer.velocity);
                 }
-            } else {  // silent: keep the oscillators turning, skip the reading
-                for (int v = 0; v < activeVoices_; ++v) {
-                    Voice& vo = voices_[size_t(v)];
-                    vo.advance(vo.incStart + (vo.incEnd - vo.incStart) * w);
+                float l = 0.0f, r = 0.0f;
+                if (amp > 1.0e-7f) {
+                    for (int v = 0; v < layer.count; ++v) {
+                        Voice& vo = layer.voices[size_t(v)];
+                        const float x = float(vo.phase) * float(kCycle);
+                        const int i = std::min(kCycle - 1, int(x));
+                        const float t = x - float(i);
+                        const float* c = vo.current() + i;
+                        const float* p = vo.previous() + i;
+                        const float now = hermite(c[0], c[1], c[2], c[3], t);
+                        const float before = hermite(p[0], p[1], p[2], p[3], t);
+                        const float g = vo.gainStart + (vo.gainEnd - vo.gainStart) * w;
+                        const float sample = (before + w * (now - before)) * g;
+                        l += sample * vo.panL;
+                        r += sample * vo.panR;
+                        vo.advance(vo.incStart + (vo.incEnd - vo.incStart) * w);
+                    }
+                } else {  // silent: keep the oscillators turning, skip the reading
+                    for (int v = 0; v < layer.count; ++v) {
+                        Voice& vo = layer.voices[size_t(v)];
+                        vo.advance(vo.incStart + (vo.incEnd - vo.incStart) * w);
+                    }
                 }
+                synthL += l * amp;
+                synthR += r * amp;
+                if (li == current_) subAmp_ = amp;
             }
             const float voicedGain = voicedStart_ + (voicedEnd_ - voicedStart_) * w;
-            const float synthGain = level * voiceNorm_ * voicedGain;
+            const float modGain = modGainStart_ + (modGainEnd_ - modGainStart_) * w;
+            const float synthGain = voiceNorm_ * voicedGain * modGain;
             synthL *= synthGain;
             synthR *= synthGain;
             if (s.sub > 0.0f) {
-                const Voice& v0 = voices_[0];
+                const Voice& v0 = layers_[size_t(current_)].voices[0];
                 subPhase_ += 0.5 * double(v0.incStart + (v0.incEnd - v0.incStart) * w);
                 if (subPhase_ >= 1.0) subPhase_ -= 1.0;
-                const float sub = std::sin(kTwoPi * float(subPhase_)) * s.sub * level * voicedGain * 1.4142f;
+                const float sub = std::sin(kTwoPi * float(subPhase_)) * s.sub * subAmp_ * voicedGain * modGain * 1.4142f;
                 synthL += sub;
                 synthR += sub;
             }
-            if (s.breath > 0.0f) {
+            if (s.breath > 0.0f || breathEnd_ > 0.0f) {
                 const float b = (breathStart_ + (breathEnd_ - breathStart_) * w) * level * 1.4142f;
                 synthL += noiseOla_[0][size_t(noiseRead_)] * b;
                 synthR += noiseOla_[1][size_t(noiseRead_)] * b;
@@ -287,12 +416,12 @@ public:
                 if (--filterTick_ <= 0) {
                     filterTick_ = 16;
                     if (s.filterModel != filterModelNow_) { filter_.reset(); filterModelNow_ = s.filterModel; }
-                    const float noteHz = std::max(20.0f, voices_[0].incEnd * sampleRate_);
+                    const float noteHz = std::max(20.0f, layers_[size_t(current_)].voices[0].incEnd * sampleRate_);
                     const float levelDb = gainToDb(std::max(level, 1.0e-6f)), lvl = std::clamp((levelDb + 50.0f) / 50.0f, 0.0f, 1.0f);
-                    const float target = std::log2(s.filterHz) + s.filterKey * std::log2(noteHz / 261.63f) + 5.0f * s.filterEnv * lvl;
+                    const float target = std::log2(s.filterHz) + s.filterKey * std::log2(noteHz / 261.63f) + 5.0f * s.filterEnv * lvl + modCutoff_;
                     filterOct_ = filterOct_ < 0.0f ? target : filterOct_ + 0.35f * (target - filterOct_);
                     filter_.set(Filter::Model(std::clamp(s.filterModel, 0, Filter::kModels - 1)), Filter::Mode(std::clamp(s.filterMode, 0, 3)),
-                                std::exp2(filterOct_), s.filterRes, s.filterDrive);
+                                std::exp2(filterOct_), std::clamp(s.filterRes + modResonance_, 0.0f, 1.0f), s.filterDrive);
                 }
                 synthL = filter_.process(0, synthL);
                 synthR = filter_.process(1, synthR);
@@ -301,15 +430,29 @@ public:
                 synthL = tone_[0].process(synthL, toneG_, toneK_);
                 synthR = tone_[1].process(synthR, toneG_, toneK_);
             }
-            if (s.drive > 0.0f) {
+            if (driveIn_ > 1.0001f) {
                 synthL = std::tanh(synthL * driveIn_) * driveOut_;
                 synthR = std::tanh(synthR * driveIn_) * driveOut_;
+            }
+            // FX: sends; the dry synth stays.
+            float wetL = synthL, wetR = synthR;
+            if (fxDelay) {
+                float dl, dr;
+                delayFx_.process(synthL, synthR, dl, dr);
+                wetL += s.delayMix * dl;
+                wetR += s.delayMix * dr;
+            }
+            if (fxReverb) {
+                float rl, rr;
+                reverbFx_.process(wetL, wetR, rl, rr);
+                wetL += s.reverbMix * rl;
+                wetR += s.reverbMix * rr;
             }
 
             mixNow_ += paramCoef_ * (s.mix - mixNow_);
             outNow_ += paramCoef_ * (s.outputGain - outNow_);
-            float outL = (dryL + mixNow_ * (synthL - dryL)) * outNow_;
-            float outR = (dryR + mixNow_ * (synthR - dryR)) * outNow_;
+            float outL = (dryL + mixNow_ * (wetL - dryL)) * outNow_;
+            float outR = (dryR + mixNow_ * (wetR - dryR)) * outNow_;
             outL = safety(outL);
             outR = safety(outR);
             outLevel_ += outCoef_ * (std::max(std::abs(outL), std::abs(outR)) - outLevel_);
@@ -320,9 +463,12 @@ public:
 
     // Live state for the interface (written once per hop, read on the message thread).
     struct Readout {
-        std::atomic<float> f0{0}, confidence{0}, levelDb{-120}, brightness{0}, outLevel{0};
-        std::atomic<int> voices{0};
+        std::atomic<float> f0{0}, confidence{0}, levelDb{-120}, brightness{0}, outLevel{0}, inputDb{-120};
+        std::atomic<int> voices{0}, notes{0};      // notes: how many have started (NOTES), for the roll
+        std::atomic<float> noteEnv{0};             // the newest note's envelope (1 in FOLLOW)
+        std::atomic<float> bpm{120};               // the host's tempo (DELAY SYNC)
         std::array<std::atomic<float>, kMaxVoices> midi{}, position{}, lag{}, gain{};
+        std::array<std::atomic<float>, kGroups> groupMidi{}, groupGain{};  // the played note, then each harmony
         std::array<std::atomic<float>, 8> harmonics{};
         std::array<std::atomic<float>, kEnvPoints> env{};
     };
@@ -337,8 +483,7 @@ private:
         float incStart = 0.0f, incEnd = 0.0f;
         float gainStart = 0.0f, gainEnd = 0.0f;
         float midi = 60.0f, pos = 0.25f, panL = 1.0f, panR = 1.0f;
-        int lag = 0, grainLeft = 0, grainLength = 1, quantised = -1000, octave = 0;
-        float jitter = 0.0f;
+        int quantised = -1000, octave = 0;
         void reset() {
             a.fill(0.0f);
             b.fill(0.0f);
@@ -351,6 +496,19 @@ private:
             phase += double(inc);
             if (phase >= 1.0) phase -= 1.0;
         }
+    };
+    // A note (NOTES) or the whole line (FOLLOW: layer 0 only): its voices and its envelope.
+    struct Layer {
+        std::array<Voice, kLayerVoices> voices{};
+        std::array<float, kLayerVoices> glideFrom{};
+        Adsr env;
+        bool on = false;    // held (the playing goes on)
+        bool live = false;  // sounding (held or releasing)
+        bool glide = false; // its first hop starts from the previous note's pitches (GLIDE)
+        float velocity = 0.0f, noteMidi = 60.0f;
+        float cap = 1.0e9f, duck = 1.0f;  // interrupted by an attack: its level held, then faded
+        bool damped = false;
+        int age = 0, count = 0, unison = 1;
     };
 
     struct Svf {  // TPT state-variable low-pass
@@ -369,6 +527,14 @@ private:
         const float a = std::abs(x);
         if (a <= 0.9f) return x;
         return std::copysign(0.9f + 0.1f * std::tanh((a - 0.9f) * 10.0f), x);
+    }
+    // COMPRESS in dB: above -40 dBFS, pulled towards -18 by the ratio; from -40 down to -70
+    // the shift fades out (silence and noise stay where they are).
+    float compressDb(float db) const {
+        const float r = settings_.compress;
+        if (db > -40.0f) return -18.0f + (db + 18.0f) / r;
+        const float shift = 22.0f - 22.0f / r;  // the shift at -40, continuous
+        return db + shift * std::clamp((db + 70.0f) / 30.0f, 0.0f, 1.0f);
     }
 
     static bool inScale(int quantize, int note, int key) {
@@ -423,6 +589,93 @@ private:
         return float(best);
     }
 
+    // A new note on the other layer; the one sounding now releases under it.
+    void startNote(float midi, float velocity) {
+        Layer& old = layers_[size_t(current_)];
+        const bool glideFromOld = settings_.glideS > 0.0005f && old.live;
+        if (old.live) {
+            old.on = false;
+            old.env.release();
+        }
+        current_ = 1 - current_;
+        Layer& l = layers_[size_t(current_)];
+        // Playing fast, the other layer may still be releasing: it is taken over from where it
+        // is (its level and its phases go on, only the pitch moves: no click).
+        const bool stillSounding = l.live && l.env.value > 1.0e-4f;
+        l.glide = glideFromOld;
+        for (int v = 0; v < kLayerVoices; ++v) {
+            Voice& vo = l.voices[size_t(v)];
+            l.glideFrom[size_t(v)] = old.voices[size_t(v)].started ? old.voices[size_t(v)].midi : midi;
+            vo.quantised = -1000;
+            if (stillSounding && vo.started) continue;
+            vo.started = false;
+            vo.phase = rng_.uniform();  // free-running oscillators: no two notes start alike
+        }
+        l.env.value = stillSounding ? l.env.value * l.duck : 0.0f;  // its damping folded into the envelope
+        l.env.start();
+        l.on = l.live = true;
+        l.cap = 1.0e9f;
+        l.duck = 1.0f;
+        l.damped = false;
+        l.velocity = velocity;
+        l.noteMidi = midi;
+        l.age = 0;
+        readout_.notes.store(readout_.notes.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+    }
+
+    // The note logic (NOTES), once per hop.
+    void noteLogic(const Frame& frame, float hopLevel) {
+        const Settings& s = settings_;
+        Layer& cur = layers_[size_t(current_)];
+        if (!cur.live) cur.on = false;  // coming from FOLLOW, or a note that has died out
+        const bool voiced = frame.confidence >= 0.5f || s.fixedPitch;
+        const bool loud = hopLevel > 1.4f * gateLin_;
+        const float midi = frame.midi;
+        if (cur.on) {
+            ++cur.age;
+            if (cur.age < 6) cur.velocity = std::max(cur.velocity, hopLevel);  // the attack's peak (first 30 ms)
+        }
+        // An attack: wait until the pitch is known (a new pitch, or two hops for a repeated
+        // note), so the note never starts on the previous pitch. Unvoiced for 40 ms: give up.
+        if (onset_) {
+            ++pendingHops_;
+            // A repeated note: half an analysis window (4 hops) for the frames to hold only it.
+            if (voiced && loud && (!cur.on || std::abs(midi - cur.noteMidi) > 0.5f || pendingHops_ >= 4)) {
+                startNote(midi, hopLevel);
+                onset_ = false;
+                changeHops_ = quietHops_ = 0;
+                return;
+            }
+            if (pendingHops_ > 8) {  // no note after all: the one sounding comes back
+                onset_ = false;
+                cur.cap = 1.0e9f;
+                cur.damped = false;
+            }
+        }
+        if (cur.on) {
+            // A new pitch held for two hops without an attack: a new note (or a glide, LEGATO).
+            // (FIXED: the synth's pitch does not move, only attacks start notes.)
+            if (voiced && !s.fixedPitch && std::abs(midi - cur.noteMidi) > 0.8f) {
+                if (s.legato) cur.noteMidi = midi, changeHops_ = 0;
+                else if (++changeHops_ >= 2) {
+                    startNote(midi, std::max(hopLevel, 0.7f * cur.velocity));
+                    changeHops_ = 0;
+                    return;
+                }
+            } else {
+                changeHops_ = 0;
+            }
+            // The playing stops (quiet, or unpitched for 20 ms): the note releases.
+            quietHops_ = (!loud || (!voiced && s.voiced > 0.5f)) ? quietHops_ + 1 : 0;
+            if (quietHops_ > 3) {
+                cur.on = false;
+                cur.env.release();
+            }
+        } else if (voiced && loud && !onset_) {
+            startNote(midi, hopLevel);  // a note that swells in without an attack
+        }
+    }
+
     void hopUpdate() {
         const Settings& s = settings_;
         const bool first = needsFirstHop_;
@@ -432,6 +685,53 @@ private:
         const Frame& newest = analyzer_.frame(0);
         if (s.freeze && !frozen_) frozenFrame_ = newest;
         frozen_ = s.freeze;
+        const Frame& lead = frozen_ ? frozenFrame_ : newest;
+        gateLin_ = dbToGain(s.gateDb);
+        const bool notes = s.articulation == 1;
+
+        // An attack heard: the pitch's median starts again (a real leap is followed at once).
+        if (onset_ && !onsetSeen_ && restartOnOnset_) analyzer_.restartSteady();
+        onsetSeen_ = onset_;
+
+        // MOD: each slot's value, then its destination's sum.
+        modPitch_ = modPosition_ = modCutoff_ = modResonance_ = modFormant_ = modDrive_ = modBreath_ = modDetune_ = 0.0f;
+        float modLevel = 0.0f;
+        for (int m = 0; m < 2; ++m) {
+            const ModSlot& slot = s.mod[size_t(m)];
+            if (slot.source == 0 || slot.target == 0 || slot.amount == 0.0f) continue;
+            float& ph = lfoPhase_[size_t(m)];
+            const float before = ph;
+            ph += std::clamp(slot.rateHz, 0.01f, 40.0f) / hopsPerSecond;
+            if (ph >= 1.0f) ph -= std::floor(ph);
+            if (ph < before) lfoHold_[size_t(m)] = rng_.bipolar();  // RANDOM: a new value each cycle
+            float v = 0.0f;
+            switch (ModSource(std::clamp(slot.source, 0, kModSources - 1))) {
+                case ModSource::Off: break;
+                case ModSource::Sine: v = std::sin(kTwoPi * ph); break;
+                case ModSource::Triangle: v = 1.0f - 4.0f * std::abs(ph - 0.5f); break;
+                case ModSource::Saw: v = 2.0f * ph - 1.0f; break;
+                case ModSource::Square: v = ph < 0.5f ? 1.0f : -1.0f; break;
+                case ModSource::Random: v = lfoHold_[size_t(m)]; break;
+                case ModSource::NoteEnv: v = notes ? layers_[size_t(current_)].env.value : 1.0f; break;
+                case ModSource::Level: v = std::clamp((gainToDb(std::max(levelNow_, 1.0e-6f)) + 50.0f) / 50.0f, 0.0f, 1.0f); break;
+                case ModSource::Brightness: v = lead.brightness; break;
+            }
+            v *= slot.amount;
+            switch (ModTarget(std::clamp(slot.target, 0, kModTargets - 1))) {
+                case ModTarget::None: break;
+                case ModTarget::Pitch: modPitch_ += 2.0f * v; break;       // +-2 semitones
+                case ModTarget::Position: modPosition_ += 0.5f * v; break;
+                case ModTarget::Cutoff: modCutoff_ += 4.0f * v; break;     // +-4 octaves
+                case ModTarget::Resonance: modResonance_ += 0.5f * v; break;
+                case ModTarget::Formant: modFormant_ += 12.0f * v; break;  // +-12 semitones
+                case ModTarget::Level: modLevel += v; break;
+                case ModTarget::Drive: modDrive_ += v; break;
+                case ModTarget::Breath: modBreath_ += v; break;
+                case ModTarget::Detune: modDetune_ += 50.0f * v; break;    // +-50 cents
+            }
+        }
+        modGainStart_ = modGainEnd_;
+        modGainEnd_ = std::clamp(1.0f + 0.9f * modLevel, 0.0f, 2.0f);
 
         // Global gains, ramped over the hop.
         crest_ = crestPeakAvg_ > 1.0e-6f ? std::clamp(std::sqrt(crestPower_) / crestPeakAvg_, 0.25f, 0.7071f) : 0.7071f;
@@ -439,123 +739,171 @@ private:
         const float g = std::clamp((ampDb - s.gateDb) / 6.0f + 1.0f, 0.0f, 1.0f);
         gateStart_ = gateEnd_;
         gateEnd_ = g * g;
-        const Frame& lead = frozen_ ? frozenFrame_ : newest;
         const float periodic = std::clamp((lead.confidence - 0.55f) / 0.35f, 0.0f, 1.0f);
         voicedStart_ = voicedEnd_;
-        voicedEnd_ = 1.0f - s.voiced * (1.0f - periodic);
+        voicedEnd_ = notes ? 1.0f : 1.0f - s.voiced * (1.0f - periodic);  // NOTES: unpitched sounds end the note instead
         breathStart_ = breathEnd_;
         // A flute breathes under every note; a voice mostly between them.
         const float steady = s.breathMode == int(BreathMode::Flute) ? 0.75f : s.breathMode == int(BreathMode::Air) ? 0.5f : 0.35f;
         // A touch, not a layer: squared curve, about -10 dB under the synth at 100 %, -30 dB at 30 %.
-        breathEnd_ = 0.3f * s.breath * s.breath * (steady + (1.0f - steady) * (1.0f - periodic));
-        if (first) gateStart_ = gateEnd_, voicedStart_ = voicedEnd_, breathStart_ = breathEnd_;
+        const float breath = std::clamp(s.breath + modBreath_, 0.0f, 1.0f);
+        breathEnd_ = 0.3f * breath * breath * (steady + (1.0f - steady) * (1.0f - periodic));
+        if (first) gateStart_ = gateEnd_, voicedStart_ = voicedEnd_, breathStart_ = breathEnd_, modGainStart_ = modGainEnd_;
 
         // Output stage coefficients.
         if (s.toneHz > 0.0f) {
             toneG_ = std::tan(kPi * std::min(s.toneHz, 0.45f * sampleRate_) / sampleRate_);
             toneK_ = 1.4142f;
         }
-        driveIn_ = 1.0f + 15.0f * s.drive * s.drive;
+        const float drive = std::clamp(s.drive + modDrive_, 0.0f, 1.0f);
+        driveIn_ = 1.0f + 15.0f * drive * drive;
         driveOut_ = 1.0f / std::sqrt(driveIn_);
+        if (s.delayMix > 0.0f)
+            delayFx_.set(s.delaySync ? s.delayBeats * 60.0f / bpm_ : s.delayS, s.delayFeedback, s.delayPingPong, s.delayTone);
+        if (s.reverbMix > 0.0f) reverbFx_.set(s.reverbSize, s.reverbDecayS, s.reverbDamp, s.reverbPreS);
 
-        const int count = std::clamp(s.voices, 1, kMaxVoices);
-        if (count != activeVoices_) {
-            for (int v = activeVoices_; v < count; ++v) {  // new voices start from voice 0's state
-                Voice& nv = voices_[size_t(v)];
-                nv.started = false;
-                nv.phase = rng_.uniform();
-                nv.gainEnd = 0.0f;
+        // The level this hop (for the notes' velocity and their end).
+        const float hopLevel = levelNow_;
+        if (notes) {
+            noteLogic(lead, hopLevel);
+        } else {
+            // FOLLOW: one line, always there.
+            Layer& l0 = layers_[0];
+            layers_[1].live = layers_[1].on = false;  // a note left from NOTES would play at the playing's level
+            if (!l0.live || current_ != 0) {
+                current_ = 0;
+                l0.live = l0.on = true;
+                l0.glide = false;
             }
-            activeVoices_ = count;
+            onset_ = false;
         }
-        voiceNorm_ = 1.0f / std::sqrt(float(count));
+        readout_.inputDb.store(gainToDb(std::max(inPeak_, 1.0e-6f)), std::memory_order_relaxed);
+        inPeak_ = 0.0f;
+
+        // Voices: the played note and each harmony, UNISON copies of each, at most 16.
+        int groups = 1;
+        std::array<int, kGroups> groupOf{0, 0, 0, 0};  // group slot -> harmony index + 1 (0 = the played note)
+        for (int h = 0; h < 3; ++h)
+            if (s.harmony[size_t(h)].on) groupOf[size_t(groups++)] = h + 1;
+        const int unison = std::clamp(std::min(s.voices, kLayerVoices / groups), 1, kMaxVoices);
+        float norm = 1.0f;
+        for (int gi = 1; gi < groups; ++gi) norm += s.harmony[size_t(groupOf[size_t(gi)] - 1)].level * s.harmony[size_t(groupOf[size_t(gi)] - 1)].level;
+        voiceNorm_ = 1.0f / std::sqrt(float(unison) * norm);
+
         const float glideCoef = smoothingCoef(s.glideS, hopsPerSecond);
         const float posCoef = smoothingCoef(0.03f, hopsPerSecond);
-        const int sprayHops = std::min(Analyzer::kHistory - 1, int(s.sprayS * hopsPerSecond));
-        const int grainHops = std::max(2, int(s.grainS * hopsPerSecond));
         static constexpr float kPan[kMaxVoices] = {-1.0f, 1.0f, -0.3f, 0.45f, -0.7f, 0.8f, 0.1f, -0.5f};
-
         const Wavetable& t = table();
-        lastBuilt_ = {};
-        for (int v = 0; v < count; ++v) {
-            Voice& vo = voices_[size_t(v)];
-            const float spread = count > 1 ? 2.0f * float(v) / float(count - 1) - 1.0f : 0.0f;
+        const float detune = std::max(0.0f, s.detuneCents + modDetune_);
 
-            // Which moment of the input this voice plays.
-            const Frame* frame = &newest;
-            float grainGain = 1.0f;
-            if (frozen_) {
-                frame = &frozenFrame_;
-            } else if (sprayHops > 0) {
-                if (--vo.grainLeft <= 0) {
-                    vo.lag = int(rng_.uniform() * float(sprayHops));
-                    vo.grainLength = std::max(2, int(float(grainHops) * (0.7f + 0.6f * rng_.uniform())));
-                    // Voices start their grains out of step, so the cloud never pulses as one.
-                    vo.grainLeft = vo.started ? vo.grainLength : 1 + int(rng_.uniform() * float(vo.grainLength));
-                    vo.jitter = rng_.bipolar();
+        for (int li = 0; li < 2; ++li) {
+            Layer& layer = layers_[size_t(li)];
+            if (!layer.live) continue;
+            const int count = groups * unison;
+            if (count != layer.count || unison != layer.unison) {
+                for (int v = layer.count; v < count; ++v) {  // new voices start fresh
+                    Voice& nv = layer.voices[size_t(v)];
+                    nv.started = false;
+                    nv.phase = rng_.uniform();
+                    nv.gainEnd = 0.0f;
                 }
-                frame = &analyzer_.frame(vo.lag);
-                const float progress = 1.0f - float(vo.grainLeft) / float(vo.grainLength);
-                const float edge = std::clamp(std::min(progress, 1.0f - progress) / 0.25f, 0.0f, 1.0f);
-                grainGain = std::sin(0.5f * kPi * edge);
-            } else {
-                vo.lag = 0;
-                vo.grainLeft = 0;
-                vo.jitter = 0.0f;
+                layer.count = count;
+                layer.unison = unison;
             }
-
-            // Pitch: tracked (or fixed), transposed, folded into RANGE, quantised, glided, detuned.
-            float target = s.fixedPitch ? s.fixedNote : frame->midi + s.transpose;
-            if (!s.fixedPitch) target = quantise(vo, fold(vo, target));
-            if (!vo.started) vo.midi = target;
-            else vo.midi += glideCoef * (target - vo.midi);
-            const float hz = std::clamp(midiToHz(vo.midi + spread * s.detuneCents * 0.01f), 8.0f, 0.45f * sampleRate_);
-            const float inc = hz / sampleRate_;
-            vo.incStart = vo.started ? vo.incEnd : inc;
-            vo.incEnd = inc;
-
-            // Table position: the knob, the input's brightness (TRACK), the unison spread and
-            // each grain's own scatter.
-            float pos = s.position + s.track * (frame->brightness - 0.5f) + 0.5f * s.wtSpread * spread;
-            if (sprayHops > 0) pos += 0.12f * vo.jitter * std::min(1.0f, s.sprayS);
-            pos = std::clamp(pos, 0.0f, 1.0f);
-            vo.pos = vo.started ? vo.pos + posCoef * (pos - vo.pos) : pos;
-
-            const float pan = kPan[v] * s.width * (count > 1 ? 1.0f : 0.0f);
-            vo.panL = 1.4142f * std::cos(0.25f * kPi * (pan + 1.0f));
-            vo.panR = 1.4142f * std::sin(0.25f * kPi * (pan + 1.0f));
-            vo.gainStart = vo.started ? vo.gainEnd : grainGain;
-            vo.gainEnd = grainGain;
-
-            buildCycle(vo, t, *frame, std::max(vo.incStart, vo.incEnd));
-            if (!vo.started) {  // nothing to crossfade from: both slots hold the new cycle
-                std::copy(vo.current(), vo.current() + kCycle + 3, vo.nextSlot());
-                vo.started = true;
+            lastBuilt_ = {};
+            // A note releasing under a newer one keeps its pitch and its last cycle: it must not
+            // follow the new note.
+            if (notes && li != current_) {
+                for (int v = 0; v < layer.count; ++v) {
+                    Voice& vo = layer.voices[size_t(v)];
+                    vo.incStart = vo.incEnd;
+                    vo.gainStart = vo.gainEnd;
+                    std::copy(vo.current(), vo.current() + kCycle + 3, vo.nextSlot());
+                    vo.aIsCurrent = !vo.aIsCurrent;
+                }
+                continue;
             }
+            for (int v = 0; v < count; ++v) {
+                Voice& vo = layer.voices[size_t(v)];
+                const int gi = v / unison, u = v % unison;
+                const int h = groupOf[size_t(gi)] - 1;  // -1: the played note
+                const float spread = unison > 1 ? 2.0f * float(u) / float(unison - 1) - 1.0f : 0.0f;
+                const Frame& frame = lead;
+
+                // Pitch: tracked (or fixed), transposed (+ the harmony's interval), folded into
+                // RANGE, pulled towards the scale by TUNE, glided, modulated, detuned.
+                float raw = s.fixedPitch ? s.fixedNote : frame.midi + s.transpose;
+                if (h >= 0) raw += s.harmony[size_t(h)].semitones;
+                float target = raw;
+                if (!s.fixedPitch) {
+                    const float folded = fold(vo, raw);
+                    // A harmony out of the scale goes to the nearer degree; between two, towards the
+                    // played note (a third is major or minor, as the key says).
+                    const float lean = h >= 0 && s.quantize > 0 ? -0.15f * std::copysign(1.0f, s.harmony[size_t(h)].semitones) : 0.0f;
+                    const float snapped = quantise(vo, folded + lean);
+                    target = folded + std::clamp(s.tune, 0.0f, 1.0f) * (snapped - folded);
+                } else if (h >= 0 && s.quantize > 0) {
+                    target = quantise(vo, raw - 0.15f * std::copysign(1.0f, s.harmony[size_t(h)].semitones));
+                }
+                if (!vo.started) vo.midi = layer.glide ? layer.glideFrom[size_t(v)] : target;
+                if (vo.started || layer.glide) vo.midi += glideCoef * (target - vo.midi);
+                const float hz = std::clamp(midiToHz(vo.midi + modPitch_ + spread * detune * 0.01f), 8.0f, 0.45f * sampleRate_);
+                const float inc = hz / sampleRate_;
+                vo.incStart = vo.started ? vo.incEnd : inc;
+                vo.incEnd = inc;
+
+                // Table position: the knob, the input's brightness (TRACK), the unison spread.
+                float pos = s.position + s.track * (frame.brightness - 0.5f) + 0.5f * s.wtSpread * spread + modPosition_;
+                pos = std::clamp(pos, 0.0f, 1.0f);
+                vo.pos = vo.started ? vo.pos + posCoef * (pos - vo.pos) : pos;
+
+                const float uniPan = kPan[u] * s.width * (unison > 1 ? 1.0f : 0.0f);
+                const float pan = std::clamp(uniPan + (h >= 0 ? s.harmony[size_t(h)].pan : 0.0f), -1.0f, 1.0f);
+                vo.panL = 1.4142f * std::cos(0.25f * kPi * (pan + 1.0f));
+                vo.panR = 1.4142f * std::sin(0.25f * kPi * (pan + 1.0f));
+                const float gain = h >= 0 ? s.harmony[size_t(h)].level : 1.0f;
+                vo.gainStart = vo.started ? vo.gainEnd : gain;
+                vo.gainEnd = gain;
+
+                buildCycle(vo, t, frame, std::max(vo.incStart, vo.incEnd), li == current_ && v == 0);
+                if (!vo.started) {  // nothing to crossfade from: both slots hold the new cycle
+                    std::copy(vo.current(), vo.current() + kCycle + 3, vo.nextSlot());
+                    vo.started = true;
+                }
+            }
+            layer.glide = false;
         }
 
-        if (s.breath > 0.0f) addNoise(lead);
+        if (s.breath > 0.0f || modBreath_ > 0.0f) addNoise(lead);
 
         // Readout.
+        const Layer& shown = layers_[size_t(current_)];
         readout_.f0.store(newest.confidence > 0.0f ? newest.f0 : 0.0f, std::memory_order_relaxed);
         readout_.confidence.store(newest.confidence, std::memory_order_relaxed);
         readout_.levelDb.store(newest.levelDb, std::memory_order_relaxed);
         readout_.brightness.store(newest.brightness, std::memory_order_relaxed);
         readout_.outLevel.store(outLevel_, std::memory_order_relaxed);
-        readout_.voices.store(count, std::memory_order_relaxed);
+        readout_.voices.store(shown.live ? std::min(shown.count, kMaxVoices) : 0, std::memory_order_relaxed);
+        readout_.noteEnv.store(notes ? shown.env.value : 1.0f, std::memory_order_relaxed);
         for (int v = 0; v < kMaxVoices; ++v) {
-            const Voice& vo = voices_[size_t(v)];
+            const Voice& vo = shown.voices[size_t(v)];
             readout_.midi[size_t(v)].store(vo.midi, std::memory_order_relaxed);
             readout_.position[size_t(v)].store(vo.pos, std::memory_order_relaxed);
-            readout_.lag[size_t(v)].store(float(vo.lag) / hopsPerSecond, std::memory_order_relaxed);
-            readout_.gain[size_t(v)].store(v < count ? vo.gainEnd : 0.0f, std::memory_order_relaxed);
+            readout_.lag[size_t(v)].store(0.0f, std::memory_order_relaxed);
+            readout_.gain[size_t(v)].store(v < shown.count ? vo.gainEnd : 0.0f, std::memory_order_relaxed);
+        }
+        for (int gi = 0; gi < kGroups; ++gi) {
+            const bool on = gi < groups && shown.live;
+            readout_.groupMidi[size_t(gi)].store(on ? shown.voices[size_t(gi * unison)].midi : 0.0f, std::memory_order_relaxed);
+            const float gain = gi == 0 ? 1.0f : (gi < groups ? s.harmony[size_t(groupOf[size_t(gi)] - 1)].level : 0.0f);
+            readout_.groupGain[size_t(gi)].store(on ? gain * (notes ? shown.env.value : 1.0f) : 0.0f, std::memory_order_relaxed);
         }
         for (int i = 0; i < kEnvPoints; ++i) readout_.env[size_t(i)].store(lead.env[size_t(i)], std::memory_order_relaxed);
     }
 
     // One voice's cycle for the next hop: the table's frames at its position (spectral
     // crossfade), the harmonics under 0.45 x the sample rate, the input's formants, RMS 1.
-    void buildCycle(Voice& vo, const Wavetable& t, const Frame& frame, float maxInc) {
+    void buildCycle(Voice& vo, const Wavetable& t, const Frame& frame, float maxInc, bool shownVoice) {
         const Settings& s = settings_;
         const int top = std::clamp(int(0.45f / std::max(maxInc, 1.0e-6f)), 1, std::min(kHarmonics, kCycle / 2 - 1));
         // Voices with the same moment, position and harmonic count share one cycle.
@@ -579,7 +927,7 @@ private:
             // The envelope as linear gains first (128 exp2), then per harmonic a lookup.
             for (int i = 0; i < kEnvPoints; ++i) envGain_[size_t(i)] = std::exp2(s.formant * frame.env[size_t(i)] / 6.0206f);
         }
-        const float baseLog2 = std::log2(std::max(1.0f, maxInc * sampleRate_)) - s.formantShift / 12.0f;
+        const float baseLog2 = std::log2(std::max(1.0f, maxInc * sampleRate_)) - (s.formantShift + modFormant_) / 12.0f;
         for (int k = 1; k <= top; ++k) {
             Complex c = a[k - 1] + u * (b[k - 1] - a[k - 1]);
             if (shaped) {
@@ -603,7 +951,7 @@ private:
         vo.aIsCurrent = !vo.aIsCurrent;
         lastBuilt_ = {&frame, vo.pos, top, shaped ? vo.midi : 0.0f, vo.current()};
 
-        if (&vo == &voices_[0]) {  // the first harmonics, for the Chladni plate
+        if (shownVoice) {  // the first harmonics, for the Chladni plate
             float peak = 1.0e-9f;
             for (int k = 1; k <= 8; ++k) peak = std::max(peak, std::abs(bins_[size_t(std::min(k, top))]));
             for (int k = 1; k <= 8; ++k) readout_.harmonics[size_t(k - 1)].store(k <= top ? std::abs(bins_[size_t(k)]) / peak : 0.0f, std::memory_order_relaxed);
@@ -626,7 +974,7 @@ private:
         const int bins = noiseSize_ / 2;
         const float binHz = sampleRate_ / float(noiseSize_);
         // FLUTE: the synth's own note (voice 1), so the breath sits on what is heard.
-        const float f0 = std::max(30.0f, voices_[0].incEnd * sampleRate_);
+        const float f0 = std::max(30.0f, layers_[size_t(current_)].voices[0].incEnd * sampleRate_);
         const float width = std::max(0.1f, 0.75f * binHz / f0);  // in harmonics
         for (int k = 1; k < bins; ++k) {
             const float idx = std::clamp(noiseEnvIndex_[size_t(k)] - shift, 0.0f, float(kEnvPoints - 1) - 0.001f);
@@ -674,10 +1022,11 @@ private:
     Analyzer analyzer_;
     std::atomic<const Wavetable*> user_{nullptr};
     float sampleRate_ = 48000.0f, invHop_ = 1.0f / 256.0f;
-    int hop_ = 256, hopPos_ = 0, activeVoices_ = 0;
+    int hop_ = 256, hopPos_ = 0;
     bool needsFirstHop_ = true, frozen_ = false;
     Frame frozenFrame_;
-    std::array<Voice, kMaxVoices> voices_{};
+    std::array<Layer, 2> layers_{};
+    int current_ = 0;  // the layer playing the newest note (FOLLOW: 0)
     Built lastBuilt_;
     RealFft cycleFft_, noiseFft_;
     std::vector<Complex> bins_, noiseBins_;
@@ -687,17 +1036,27 @@ private:
     std::array<float, kEnvPoints> envGain_{};
     int noiseSize_ = 1024, noiseRead_ = 0, delaySize_ = 1, delayWrite_ = 0;
     float attackCoef_ = 0.1f, releaseCoef_ = 0.001f, ampSmoothCoef_ = 0.01f, paramCoef_ = 0.001f, outCoef_ = 0.001f;
-    float peak_ = 0.0f, amp_ = 0.0f, voiceNorm_ = 1.0f;
+    float peak_ = 0.0f, amp_ = 0.0f, voiceNorm_ = 1.0f, subAmp_ = 0.0f, levelNow_ = 0.0f, inGain_ = 1.0f, inPeak_ = 0.0f, gateLin_ = 0.001f;
     float crestPeak_ = 0.0f, crestPower_ = 0.0f, crestPeakAvg_ = 0.0f, crest_ = 0.7071f, crestCoef_ = 0.001f, crestReleaseCoef_ = 0.001f;
-    float gateStart_ = 0, gateEnd_ = 0, voicedStart_ = 1, voicedEnd_ = 1, breathStart_ = 0, breathEnd_ = 0;
+    float gateStart_ = 0, gateEnd_ = 0, voicedStart_ = 1, voicedEnd_ = 1, breathStart_ = 0, breathEnd_ = 0, modGainStart_ = 1, modGainEnd_ = 1;
     float toneG_ = 1.0f, toneK_ = 1.4142f, driveIn_ = 1.0f, driveOut_ = 1.0f;
-    float mixNow_ = 1.0f, outNow_ = 1.0f, outLevel_ = 0.0f;
+    float mixNow_ = 1.0f, outNow_ = 1.0f, outLevel_ = 0.0f, bpm_ = 120.0f;
+    // Attacks.
+    float onsetFast_ = 0.0f, onsetSlow_ = 0.0f, onsetFastAttack_ = 0.1f, onsetFastRelease_ = 0.01f, onsetSlowCoef_ = 0.001f;
+    float duckCoef_ = 0.001f;
+    int sinceOnset_ = 1 << 30, onsetHoldoff_ = 2880, pendingHops_ = 0, changeHops_ = 0, quietHops_ = 0;
+    bool onset_ = false, onsetSeen_ = false, restartOnOnset_ = true;
+    // MOD.
+    std::array<float, 2> lfoPhase_{}, lfoHold_{};
+    float modPitch_ = 0, modPosition_ = 0, modCutoff_ = 0, modResonance_ = 0, modFormant_ = 0, modDrive_ = 0, modBreath_ = 0, modDetune_ = 0;
     double subPhase_ = 0.0;
     std::array<Svf, 2> tone_{};
     Filter filter_;
+    StereoDelay delayFx_;
+    Reverb reverbFx_;
     int filterTick_ = 0, filterModelNow_ = -1;
     float filterOct_ = -1.0f;  // the cutoff now, in octaves above 1 Hz
-    Rng rng_, noiseRng_{0x2545F491u};  // the breath has its own: it never changes which grains SPRAY picks
+    Rng rng_, noiseRng_{0x2545F491u};  // the breath has its own
     Readout readout_;
 };
 

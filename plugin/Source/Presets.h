@@ -32,6 +32,17 @@ enum Scale {
 };
 enum Breath { Flute, Air, Whisper, Input };
 constexpr double voices(int n) { return n - 1; }
+// An AKWF table by its name (the TABLE menu's index).
+inline double akwf(const char* name) {
+    const auto& n = FactoryTables::names();
+    for (size_t i = 0; i < n.size(); ++i)
+        if (n[i] == name) return params::choiceOfFactory(int(i));
+    return 0.0;
+}
+enum Filter { FilterOff, Ladder, Diode, Ms20, Sem, Ota, DigitalFilter, FormantFilter, Comb, Phaser };
+enum Mod { ModOff, Sine, Triangle, Saw, Square, Random, NoteEnv, Level, Brightness };
+enum Target { None, Pitch, Position, Cutoff, Resonance, Formant, LevelT, Drive, BreathT, Detune };
+enum Division { D32, D16T, D16, D16d, D8T, D8, D8d, D4T, D4, D4d, D2T, D2, D2d, D1 };
 
 inline const std::vector<Preset>& all() {
     using namespace nodal::params;
@@ -228,6 +239,60 @@ inline const std::vector<Preset>& all() {
          {{"table", Fold}, {"position", 0.1}, {"track", tBipolar(1.0)}, {"drive", 0.6}, {"voices", voices(2)}, {"formant", 0.3}}},
         {"FX", "Robot dissonant", "Super locrien, désaccord fort, saturé.",
          {{"table", Digital}, {"position", 0.2}, {"quantize", SuperLocrian}, {"voices", voices(3)}, {"detune", tDetune(40)}, {"drive", 0.4}}},
+
+        // ------------------------------------------------------------------ NOTES (0.3)
+        {"NOTES", "Pluck en notes", "Chaque attaque devient une note pincée, juste dès le départ ; écho à la croche pointée.",
+         {{"table", akwf("Pluck")}, {"position", 0.5}, {"articulation", 1}, {"attack", tAttack(0.002)}, {"decay", tDecay(0.35)}, {"sustain", 0.25},
+          {"note_release", tDecay(0.25)}, {"dynamics", 0.2}, {"voices", voices(2)}, {"detune", tDetune(6)}, {"breath", 0.0}, {"glide", 0.0},
+          {"delay_mix", 0.3}, {"delay_sync", 1}, {"delay_div", D8d}, {"delay_feedback", 0.4}, {"reverb_mix", 0.15}}},
+        {"NOTES", "Basse synthé", "Une octave plus bas, filtre ladder qui s'ouvre à chaque note, compressé.",
+         {{"table", Basic}, {"position", 0.3}, {"transpose", tSemitones(-12)}, {"articulation", 1}, {"attack", tAttack(0.003)}, {"decay", tDecay(0.5)},
+          {"sustain", 0.6}, {"note_release", tDecay(0.12)}, {"compress", tCompress(3.0)}, {"voices", voices(1)}, {"sub", tSub(-10)}, {"breath", 0.0},
+          {"glide", 0.0}, {"filter_type", Ladder}, {"filter_cutoff", tFilter(500)}, {"filter_res", 0.45}, {"filter_env", 0.5},
+          {"mod1_source", NoteEnv}, {"mod1_target", Cutoff}, {"mod1_amount", tBipolar(0.5)}}},
+        {"NOTES", "Lead legato", "Les notes liées glissent au lieu de repartir ; synchro brillante, écho ping-pong.",
+         {{"table", Sync}, {"position", 0.55}, {"articulation", 1}, {"legato", 1}, {"glide", tGlide(0.06)}, {"attack", tAttack(0.008)}, {"sustain", 0.9},
+          {"note_release", tDecay(0.3)}, {"voices", voices(3)}, {"detune", tDetune(10)}, {"breath", 0.0}, {"delay_mix", 0.25}, {"delay_sync", 1},
+          {"delay_div", D8}, {"delay_feedback", 0.45}, {"reverb_mix", 0.2}}},
+        {"NOTES", "Piano électrique", "Attaque franche, longue chute : un piano électrique joué à la voix ou à la guitare.",
+         {{"table", akwf("E-Piano 1")}, {"position", 0.4}, {"articulation", 1}, {"attack", tAttack(0.003)}, {"decay", tDecay(1.4)}, {"sustain", 0.25},
+          {"note_release", tDecay(0.5)}, {"dynamics", 0.3}, {"voices", voices(2)}, {"detune", tDetune(5)}, {"breath", 0.0}, {"glide", 0.0},
+          {"quantize", Chromatic}, {"reverb_mix", 0.25}, {"reverb_size", 0.5}, {"reverb_decay", tReverbDecay(2.0)}}},
+        {"NOTES", "Wah automatique", "Chaque note ouvre un filtre passe-bande : la wah se joue toute seule.",
+         {{"table", akwf("Electric Gtr 1")}, {"position", 0.5}, {"articulation", 1}, {"attack", tAttack(0.004)}, {"decay", tDecay(0.6)}, {"sustain", 0.7},
+          {"voices", voices(2)}, {"breath", 0.0}, {"filter_type", Sem}, {"filter_mode", 1}, {"filter_cutoff", tFilter(400)}, {"filter_res", 0.7},
+          {"mod1_source", NoteEnv}, {"mod1_target", Cutoff}, {"mod1_amount", tBipolar(0.6)}, {"drive", 0.3}}},
+
+        // ------------------------------------------------------------------ HARMONIE (0.3)
+        {"HARMONIE", "Tierces en mineur", "Une tierce et une quinte au-dessus, dans la gamme : la tierce est mineure ou majeure selon la note.",
+         {{"table", Choir}, {"position", 0.45}, {"quantize", Minor}, {"formant", 0.7}, {"voices", voices(2)}, {"detune", tDetune(8)}, {"breath", 0.0},
+          {"harm1_on", 1}, {"harm1_semi", tHarmony(4)}, {"harm1_level", 0.6}, {"harm2_on", 1}, {"harm2_semi", tHarmony(7)}, {"harm2_level", 0.5},
+          {"reverb_mix", 0.2}}},
+        {"HARMONIE", "Octaves", "L'octave au-dessus et l'octave en dessous, à l'orgue.",
+         {{"table", akwf("Organ 1")}, {"position", 0.5}, {"voices", voices(1)}, {"breath", 0.0}, {"harm1_on", 1}, {"harm1_semi", tHarmony(12)},
+          {"harm1_level", 0.45}, {"harm1_pan", tBipolar(-0.3)}, {"harm3_on", 1}, {"harm3_semi", tHarmony(-12)}, {"harm3_level", 0.6},
+          {"harm3_pan", tBipolar(0.3)}, {"reverb_mix", 0.2}}},
+        {"HARMONIE", "Chœur à quatre", "Quatre voix en majeur (tierce, quinte, octave), larges, dans une grande salle.",
+         {{"table", akwf("Voice 1")}, {"position", 0.5}, {"quantize", Major}, {"formant", 0.8}, {"voices", voices(3)}, {"detune", tDetune(14)},
+          {"width", 0.9}, {"breath", 0.0}, {"harm1_on", 1}, {"harm1_semi", tHarmony(4)}, {"harm1_level", 0.55}, {"harm1_pan", tBipolar(-0.5)},
+          {"harm2_on", 1}, {"harm2_semi", tHarmony(7)}, {"harm2_level", 0.5}, {"harm2_pan", tBipolar(0.5)}, {"harm3_on", 1},
+          {"harm3_semi", tHarmony(12)}, {"harm3_level", 0.35}, {"reverb_mix", 0.35}, {"reverb_size", 0.85}, {"reverb_decay", tReverbDecay(4.0)}}},
+        {"HARMONIE", "Quintes à vide", "La quinte et la quarte en dessous : un bourdon creux sous la mélodie.",
+         {{"table", Hollow}, {"position", 0.4}, {"voices", voices(2)}, {"breath", 0.0}, {"harm1_on", 1}, {"harm1_semi", tHarmony(7)}, {"harm1_level", 0.5},
+          {"harm2_on", 1}, {"harm2_semi", tHarmony(-5)}, {"harm2_level", 0.5}, {"reverb_mix", 0.3}, {"reverb_decay", tReverbDecay(5.0)}}},
+
+        // ------------------------------------------------------------------ ESPACE (0.3)
+        {"ESPACE", "Écho cosmique", "Écho synchronisé en ping-pong dans une longue réverbe ; la table respire lentement.",
+         {{"table", Sweep}, {"position", 0.4}, {"voices", voices(4)}, {"detune", tDetune(12)}, {"breath", 0.0}, {"mod1_source", Sine},
+          {"mod1_target", Position}, {"mod1_rate", tModRate(0.15)}, {"mod1_amount", tBipolar(0.5)}, {"delay_mix", 0.45}, {"delay_sync", 1},
+          {"delay_div", D4d}, {"delay_feedback", 0.6}, {"delay_tone", 0.45}, {"reverb_mix", 0.4}, {"reverb_size", 0.9}, {"reverb_decay", tReverbDecay(7.0)}}},
+        {"ESPACE", "Vibrato chanté", "Une flûte avec son vibrato à elle et un peu de salle.",
+         {{"table", akwf("Flute 1")}, {"position", 0.5}, {"voices", voices(1)}, {"breath", 0.35}, {"breath_mode", Flute}, {"mod1_source", Sine},
+          {"mod1_target", Pitch}, {"mod1_rate", tModRate(5.5)}, {"mod1_amount", tBipolar(0.1)}, {"reverb_mix", 0.25}}},
+        {"ESPACE", "Glitch aléatoire", "La position saute au hasard, le volume hache en carré, écho à la double.",
+         {{"table", Digital}, {"position", 0.5}, {"voices", voices(2)}, {"breath", 0.0}, {"mod1_source", Random}, {"mod1_target", Position},
+          {"mod1_rate", tModRate(8.0)}, {"mod1_amount", tBipolar(0.8)}, {"mod2_source", Square}, {"mod2_target", LevelT}, {"mod2_rate", tModRate(4.0)},
+          {"mod2_amount", tBipolar(-0.6)}, {"delay_mix", 0.3}, {"delay_sync", 1}, {"delay_div", D16}, {"delay_feedback", 0.3}}},
     };
     return list;
 }

@@ -52,6 +52,14 @@ inline float rangeNote(float t) { return std::round(12.0f + 96.0f * t); }      /
 inline float formantShift(float t) { return -12.0f + 24.0f * t; }
 inline float detuneCents(float t) { return 50.0f * t * t; }                     // 0 .. 50 cents
 inline float filterHz(float t) { return 20.0f * std::pow(1000.0f, t); }        // 20 Hz .. 20 kHz
+inline float inputDb(float t) { return -12.0f + 36.0f * t; }                    // -12 .. +24 dB
+inline float compressRatio(float t) { return std::pow(10.0f, t); }              // 1:1 (off) .. 10:1
+inline float attackS(float t) { return 0.001f * std::pow(2000.0f, t); }         // 1 ms .. 2 s
+inline float decayS(float t) { return 0.005f * std::pow(1000.0f, t); }          // 5 ms .. 5 s (DECAY, RELEASE of a note)
+inline int harmonySemis(float t) { return int(std::lround(-24.0f + 48.0f * t)); } // -24 .. +24
+inline float modRate(float t) { return 0.02f * std::pow(1000.0f, t); }          // 0.02 .. 20 Hz
+inline float delaySeconds(float t) { return 0.01f * std::pow(200.0f, t); }      // 10 ms .. 2 s
+inline float reverbDecay(float t) { return 0.3f * std::pow(200.0f / 3.0f, t); } // 0.3 .. 20 s
 // RELEASE as shown: the time to fall 30 dB after the input stops (50 ms .. 4 s).
 inline float releaseS(float t) { return 0.05f * std::pow(80.0f, t); }
 inline float gateDb(float t) { return -90.0f + 70.0f * t; }                    // -90 .. -20 dB
@@ -67,6 +75,14 @@ inline float tNote(float midi) { return (midi - 24.0f) / 72.0f; }
 inline float tRange(float midi) { return (midi - 12.0f) / 96.0f; }
 inline float tDetune(float c) { return std::sqrt(c / 50.0f); }
 inline float tFilter(float hz) { return std::log(hz / 20.0f) / std::log(1000.0f); }
+inline float tInput(float db) { return (db + 12.0f) / 36.0f; }
+inline float tCompress(float ratio) { return std::log10(ratio); }
+inline float tAttack(float s) { return std::log(s / 0.001f) / std::log(2000.0f); }
+inline float tDecay(float s) { return std::log(s / 0.005f) / std::log(1000.0f); }
+inline float tHarmony(float st) { return (st + 24.0f) / 48.0f; }
+inline float tModRate(float hz) { return std::log(hz / 0.02f) / std::log(1000.0f); }
+inline float tDelay(float s) { return std::log(s / 0.01f) / std::log(200.0f); }
+inline float tReverbDecay(float s) { return std::log(s / 0.3f) / std::log(200.0f / 3.0f); }
 inline float tRelease(float s) { return std::log(s / 0.05f) / std::log(80.0f); }
 inline float tGate(float db) { return (db + 90.0f) / 70.0f; }
 inline float tSub(float db) { return (db + 36.0f) / 36.0f; }
@@ -83,6 +99,11 @@ inline const std::vector<std::string> kBreathModes = {"Flute", "Air", "Whisper",
 inline const std::vector<std::string> kKeys = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
 inline const std::vector<std::string> kVoices = {"1", "2", "3", "4", "5", "6", "7", "8"};
 inline const std::vector<std::string> kLatency = {"Aligned", "Live"};
+inline const std::vector<std::string> kArticulations = {"Follow", "Notes"};
+inline const std::vector<std::string> kModSources = {"Off", "Sine", "Triangle", "Saw", "Square", "Random", "Note Env", "Level", "Brightness"};
+inline const std::vector<std::string> kModTargets = {"None", "Pitch", "Position", "Cutoff", "Resonance", "Formant", "Level", "Drive", "Breath", "Detune"};
+inline const std::vector<std::string> kDivisions = {"1/32", "1/16T", "1/16", "1/16.", "1/8T", "1/8", "1/8.", "1/4T", "1/4", "1/4.", "1/2T", "1/2", "1/2.", "1/1"};
+inline constexpr float kDivisionBeats[14] = {0.125f, 1.0f / 6.0f, 0.25f, 0.375f, 1.0f / 3.0f, 0.5f, 0.75f, 2.0f / 3.0f, 1.0f, 1.5f, 4.0f / 3.0f, 2.0f, 3.0f, 4.0f};
 inline const std::vector<std::string> kFilterModels = {"Off", "Ladder", "Diode", "MS-20", "SEM", "OTA", "Digital", "Formant", "Comb", "Phaser"};
 inline const std::vector<std::string> kFilterModes = {"LP", "BP", "HP", "Notch"};
 // The TABLE menu: NODAL 0.2's twelve factory tables, "User" (index 12, where older sessions
@@ -103,6 +124,9 @@ inline const std::vector<Spec>& all() {
         {"mix", "Mix", Kind::Float, 1.0f, {}, pct},
         {"output", "Output", Kind::Float, tOutput(0.0f), {}, [](float t) { return fmt("%+.1f dB", outputDb(t)); }},
         {"latency", "Latency", Kind::Choice, 0.0f, kLatency},
+        // INPUT: what the tracker and the synth hear
+        {"input_gain", "Input Gain", Kind::Float, tInput(0.0f), {}, [](float t) { return fmt("%+.1f dB", inputDb(t)); }},
+        {"compress", "Compress", Kind::Float, 0.0f, {}, [](float t) { return t <= 0.0f ? std::string("off") : fmt("%.1f:1", compressRatio(t)); }},
         // PITCH
         {"pitch_mode", "Pitch Mode", Kind::Choice, 0.0f, kPitchModes},
         {"transpose", "Transpose", Kind::Float, 0.5f, {}, [](float t) { return fmt("%+.0f st", semitones(t)); }},
@@ -110,9 +134,31 @@ inline const std::vector<Spec>& all() {
         {"glide", "Glide", Kind::Float, tGlide(0.02f), {}, [](float t) { return t <= 0.0f ? std::string("off") : msText(glideS(t)); }},
         {"quantize", "Quantize", Kind::Choice, 0.0f, kScales},
         {"key", "Key", Kind::Choice, 0.0f, kKeys},
+        {"tune", "Tune", Kind::Float, 1.0f, {}, pct},
         {"fixed_note", "Fixed Note", Kind::Float, tNote(48.0f), {}, [](float t) { return noteName(fixedNote(t)); }},
         {"range_low", "Range Low", Kind::Float, 0.0f, {}, [](float t) { return t <= 0.0f ? std::string("off") : noteName(rangeNote(t)); }},
         {"range_high", "Range High", Kind::Float, 1.0f, {}, [](float t) { return t >= 1.0f ? std::string("off") : noteName(rangeNote(t)); }},
+        // NOTES: articulation, the notes' envelope, legato
+        {"articulation", "Articulation", Kind::Choice, 0.0f, kArticulations},
+        {"legato", "Legato", Kind::Bool, 0.0f},
+        {"attack", "Attack", Kind::Float, tAttack(0.01f), {}, [](float t) { return msText(attackS(t)); }},
+        {"decay", "Decay", Kind::Float, tDecay(0.4f), {}, [](float t) { return msText(decayS(t)); }},
+        {"sustain", "Sustain", Kind::Float, 0.8f, {}, pct},
+        {"note_release", "Note Release", Kind::Float, tDecay(0.35f), {}, [](float t) { return msText(decayS(t)); }},
+        {"dynamics", "Dynamics", Kind::Float, 0.5f, {}, pct},
+        // HARMONY: three more voices at an interval (in key when QUANTIZE is on)
+        {"harm1_on", "Harmony 1 On", Kind::Bool, 0.0f},
+        {"harm1_semi", "Harmony 1 Interval", Kind::Float, tHarmony(4.0f), {}, [](float t) { return fmt("%+.0f st", harmonySemis(t)); }},
+        {"harm1_level", "Harmony 1 Level", Kind::Float, 0.7f, {}, pct},
+        {"harm1_pan", "Harmony 1 Pan", Kind::Float, 0.35f, {}, bipolarPct},
+        {"harm2_on", "Harmony 2 On", Kind::Bool, 0.0f},
+        {"harm2_semi", "Harmony 2 Interval", Kind::Float, tHarmony(7.0f), {}, [](float t) { return fmt("%+.0f st", harmonySemis(t)); }},
+        {"harm2_level", "Harmony 2 Level", Kind::Float, 0.7f, {}, pct},
+        {"harm2_pan", "Harmony 2 Pan", Kind::Float, 0.65f, {}, bipolarPct},
+        {"harm3_on", "Harmony 3 On", Kind::Bool, 0.0f},
+        {"harm3_semi", "Harmony 3 Interval", Kind::Float, tHarmony(-12.0f), {}, [](float t) { return fmt("%+.0f st", harmonySemis(t)); }},
+        {"harm3_level", "Harmony 3 Level", Kind::Float, 0.6f, {}, pct},
+        {"harm3_pan", "Harmony 3 Pan", Kind::Float, 0.5f, {}, bipolarPct},
         // TABLE
         {"table", "Table", Kind::Choice, 0.0f, tableChoices()},
         {"position", "Position", Kind::Float, 0.25f, {}, pct},
@@ -134,6 +180,28 @@ inline const std::vector<Spec>& all() {
         {"filter_key", "Filter Key Track", Kind::Float, 0.5f, {}, pct},
         {"filter_env", "Filter Envelope", Kind::Float, 0.5f, {}, bipolarPct},
         {"freeze", "Freeze", Kind::Bool, 0.0f},
+        // MOD: two modulators
+        {"mod1_source", "Mod 1 Source", Kind::Choice, 0.0f, kModSources},
+        {"mod1_target", "Mod 1 Target", Kind::Choice, 0.0f, kModTargets},
+        {"mod1_rate", "Mod 1 Rate", Kind::Float, tModRate(1.0f), {}, [](float t) { return fmt(modRate(t) < 1.0f ? "%.2f Hz" : "%.1f Hz", modRate(t)); }},
+        {"mod1_amount", "Mod 1 Amount", Kind::Float, 0.5f, {}, bipolarPct},
+        {"mod2_source", "Mod 2 Source", Kind::Choice, 0.0f, kModSources},
+        {"mod2_target", "Mod 2 Target", Kind::Choice, 0.0f, kModTargets},
+        {"mod2_rate", "Mod 2 Rate", Kind::Float, tModRate(0.2f), {}, [](float t) { return fmt(modRate(t) < 1.0f ? "%.2f Hz" : "%.1f Hz", modRate(t)); }},
+        {"mod2_amount", "Mod 2 Amount", Kind::Float, 0.5f, {}, bipolarPct},
+        // FX: sends on the synth
+        {"delay_mix", "Delay Mix", Kind::Float, 0.0f, {}, [](float t) { return t <= 0.0f ? std::string("off") : pct(t); }},
+        {"delay_time", "Delay Time", Kind::Float, tDelay(0.375f), {}, [](float t) { return msText(delaySeconds(t)); }},
+        {"delay_sync", "Delay Sync", Kind::Bool, 0.0f},
+        {"delay_div", "Delay Division", Kind::Choice, 6.0f, kDivisions},
+        {"delay_feedback", "Delay Feedback", Kind::Float, 0.35f, {}, pct},
+        {"delay_tone", "Delay Tone", Kind::Float, 0.6f, {}, pct},
+        {"delay_pingpong", "Delay Ping-Pong", Kind::Bool, 1.0f},
+        {"reverb_mix", "Reverb Mix", Kind::Float, 0.0f, {}, [](float t) { return t <= 0.0f ? std::string("off") : pct(t); }},
+        {"reverb_size", "Reverb Size", Kind::Float, 0.6f, {}, pct},
+        {"reverb_decay", "Reverb Decay", Kind::Float, tReverbDecay(3.0f), {}, [](float t) { return msText(reverbDecay(t)); }},
+        {"reverb_damp", "Reverb Damp", Kind::Float, 0.4f, {}, pct},
+        {"reverb_pre", "Reverb Pre-delay", Kind::Float, 0.1f, {}, [](float t) { return msText(0.2f * t); }},
         // DYNAMICS
         {"release", "Release", Kind::Float, tRelease(0.4f), {}, [](float t) { return msText(releaseS(t)); }},
         {"gate", "Gate", Kind::Float, tGate(-60.0f), {}, [](float t) { return fmt("%.0f dB", gateDb(t)); }},
@@ -164,10 +232,19 @@ inline Settings toSettings(const float* v) {
                                       "table", "position", "track", "formant", "formant_shift", "voices", "detune", "spread", "width",
                                       "freeze", "release", "gate", "voiced", "sensitivity", "sub", "breath", "tone", "drive", "breath_mode",
                                       "range_low", "range_high", "steady", "filter_type", "filter_mode", "filter_cutoff", "filter_res",
-                                      "filter_drive", "filter_key", "filter_env"};
+                                      "filter_drive", "filter_key", "filter_env", "input_gain", "compress", "tune", "articulation",
+                                      "legato", "attack", "decay", "sustain", "note_release", "dynamics", "harm1_on", "harm1_semi",
+                                      "harm1_level", "harm1_pan", "harm2_on", "harm2_semi", "harm2_level", "harm2_pan", "harm3_on",
+                                      "harm3_semi", "harm3_level", "harm3_pan", "mod1_source", "mod1_target", "mod1_rate", "mod1_amount",
+                                      "mod2_source", "mod2_target", "mod2_rate", "mod2_amount", "delay_mix", "delay_time", "delay_sync",
+                                      "delay_div", "delay_feedback", "delay_tone", "delay_pingpong", "reverb_mix", "reverb_size",
+                                      "reverb_decay", "reverb_damp", "reverb_pre"};
     enum { Mix, Output, Latency, PitchMode, Transpose, Fine, Glide, Quantize, Key, FixedNote, Table, Position, Track, Formant, FormantShift,
            Voices, Detune, Spread, Width, Freeze, Release, Gate, Voiced, Sensitivity, Sub, Breath, Tone, Drive, BreathMode, RangeLow, RangeHigh,
-           Steady, FilterType, FilterMode, FilterCutoff, FilterRes, FilterDrive, FilterKey, FilterEnv, Count };
+           Steady, FilterType, FilterMode, FilterCutoff, FilterRes, FilterDrive, FilterKey, FilterEnv, InputGain, Compress, Tune,
+           Articulation, Legato, Attack, Decay, Sustain, NoteRelease, Dynamics, Harm1, Harm2 = Harm1 + 4, Harm3 = Harm2 + 4,
+           Mod1 = Harm3 + 4, Mod2 = Mod1 + 4, DelayMix = Mod2 + 4, DelayTime, DelaySync, DelayDiv, DelayFeedback, DelayTone,
+           DelayPingPong, ReverbMix, ReverbSize, ReverbDecay, ReverbDamp, ReverbPre, Count };
     static_assert(Count == sizeof(ids) / sizeof(ids[0]));
     static const auto at = [] {
         std::vector<int> map;
@@ -215,6 +292,44 @@ inline Settings toSettings(const float* v) {
     s.filterDrive = f(FilterDrive);
     s.filterKey = f(FilterKey);
     s.filterEnv = 2.0f * f(FilterEnv) - 1.0f;
+    s.inputGainDb = inputDb(f(InputGain));
+    s.compress = compressRatio(f(Compress));
+    s.tune = f(Tune);
+    s.articulation = c(Articulation);
+    s.legato = c(Legato) != 0;
+    s.attackS = attackS(f(Attack));
+    s.decayS = decayS(f(Decay));
+    s.sustain = f(Sustain);
+    s.noteReleaseS = decayS(f(NoteRelease));
+    s.dynamics = f(Dynamics);
+    for (int h = 0; h < 3; ++h) {
+        const int b = Harm1 + 4 * h;
+        auto& hs = s.harmony[size_t(h)];
+        hs.on = c(b) != 0;
+        hs.semitones = float(harmonySemis(f(b + 1)));
+        hs.level = f(b + 2);
+        hs.pan = 2.0f * f(b + 3) - 1.0f;
+    }
+    for (int m = 0; m < 2; ++m) {
+        const int b = Mod1 + 4 * m;
+        auto& ms = s.mod[size_t(m)];
+        ms.source = c(b);
+        ms.target = c(b + 1);
+        ms.rateHz = modRate(f(b + 2));
+        ms.amount = 2.0f * f(b + 3) - 1.0f;
+    }
+    s.delayMix = f(DelayMix);
+    s.delayS = delaySeconds(f(DelayTime));
+    s.delaySync = c(DelaySync) != 0;
+    s.delayBeats = kDivisionBeats[size_t(std::clamp(c(DelayDiv), 0, 13))];
+    s.delayFeedback = 0.95f * f(DelayFeedback);
+    s.delayTone = f(DelayTone);
+    s.delayPingPong = c(DelayPingPong) != 0;
+    s.reverbMix = f(ReverbMix);
+    s.reverbSize = f(ReverbSize);
+    s.reverbDecayS = reverbDecay(f(ReverbDecay));
+    s.reverbDamp = f(ReverbDamp);
+    s.reverbPreS = 0.2f * f(ReverbPre);
     return s;
 }
 

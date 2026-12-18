@@ -9,7 +9,14 @@ namespace {
 // and typing a value back ("-12 st", "300 ms") finds the position that shows it.
 juce::String groupOf(const std::string& id) {
     static const std::vector<std::pair<std::vector<std::string>, const char*>> groups = {
-        {{"pitch_mode", "transpose", "fine", "glide", "quantize", "key", "fixed_note", "range_low", "range_high"}, "PITCH"},
+        {{"input_gain", "compress"}, "INPUT"},
+        {{"pitch_mode", "transpose", "fine", "glide", "quantize", "key", "tune", "fixed_note", "range_low", "range_high"}, "PITCH"},
+        {{"articulation", "legato", "attack", "decay", "sustain", "note_release", "dynamics"}, "NOTES"},
+        {{"harm1_on", "harm1_semi", "harm1_level", "harm1_pan", "harm2_on", "harm2_semi", "harm2_level", "harm2_pan", "harm3_on",
+          "harm3_semi", "harm3_level", "harm3_pan"}, "HARMONY"},
+        {{"mod1_source", "mod1_target", "mod1_rate", "mod1_amount", "mod2_source", "mod2_target", "mod2_rate", "mod2_amount"}, "MOD"},
+        {{"delay_mix", "delay_time", "delay_sync", "delay_div", "delay_feedback", "delay_tone", "delay_pingpong"}, "DELAY"},
+        {{"reverb_mix", "reverb_size", "reverb_decay", "reverb_damp", "reverb_pre"}, "REVERB"},
         {{"table", "position", "track", "formant", "formant_shift"}, "TABLE"},
         {{"voices", "detune", "spread", "width"}, "UNISON"},
         {{"filter_type", "filter_mode", "filter_cutoff", "filter_res", "filter_drive", "filter_key", "filter_env"}, "FILTER"},
@@ -130,6 +137,10 @@ void NodalProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
     const auto start = juce::Time::getHighResolutionTicks();
     const int numSamples = buffer.getNumSamples();
     if (getTotalNumInputChannels() == 1) buffer.copyFrom(1, 0, buffer, 0, 0, numSamples);
+    // The host's tempo, for DELAY SYNC (120 when the host gives none).
+    if (auto* head = getPlayHead())
+        if (const auto position = head->getPosition())
+            if (const auto bpm = position->getBpm()) engine.setTempo(float(*bpm));
 
     for (size_t i = 0; i < raw_.size(); ++i) values_[i] = raw_[i]->load(std::memory_order_relaxed);
     engine.setSettings(nodal::params::toSettings(values_.data()));

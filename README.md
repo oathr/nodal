@@ -6,7 +6,13 @@ a wavetable you choose. A MIX control sets how much of the transformation you he
 
 It is an effect, not an instrument: no MIDI, the performance is the controller.
 
-![The NODAL interface, the plate in SAND mode](docs/screenshot.png)
+**0.3** adds what makes a played line sound like a synth part rather than a shadow of the
+input: **NOTES** (each attack starts a note with its own envelope, only once its pitch is
+known), **HARMONY** (three more voices, in key), **INPUT** gain and **COMPRESS**, **DELAY**
+and **REVERB**, two **MOD** slots, and a **PITCH ROLL**. The interface keeps its three
+columns; the right one has tabs: SYNTH / NOTES / FX / MOD.
+
+![The NODAL 0.3 interface: the plate in SAND mode, the NOTES tab, the pitch roll with two harmonies in A minor](docs/screenshot-v0.3.0.png)
 
 ## How it works
 
@@ -21,15 +27,50 @@ Every 5.3 ms (one *hop*) the input is analysed and drives up to eight wavetable 
 | **Filter** | One stereo filter on the synth, nine models, zero-delay feedback (stable up to Nyquist), saturating where the circuit does: LADDER (Moog, 24 dB), DIODE (TB-303), MS-20 (Korg 35, screaming resonance), SEM (Oberheim, 12 dB state-variable), OTA (CEM 3320 / Prophet-5), DIGITAL (clean), FORMANT (three band-passes on a vowel, A → U along the cutoff), COMB (+ / −), PHASER (four all-passes). LP / BP / HP / NOTCH where the model has them. KEY: the cutoff follows the synth's note; ENV: the playing's level opens or closes it (up to 5 octaves) | every model and mode stays finite and under +6 dB on white noise at full resonance and drive with the cutoff swept 20 Hz → 20 kHz (a soft limit at the output); LP at 1 kHz: −37 dB at 8 kHz for the 12 dB models, −72 to −74 dB for the 24 dB ones; 0.04 – 0.37 % of a core per channel |
 | **Breath** | What is not periodic (breath, bow, consonants) is resynthesised as noise, louder when the input is less periodic. Four colours: FLUTE (jet noise in narrow bands on the synth's own harmonics, over a soft hiss), AIR (bright hiss), WHISPER (the input's vowels), INPUT (the input's own spectrum, the darkest) | A touch, not a layer: squared curve, at most 10 dB under the synth (FLUTE), -30 dB around 30 %; off by default, in 14 presets at -32 to -17 dB. Spectral centroid on an A4 voice: FLUTE 1.9 kHz (36 % on the harmonics, 8 % for plain noise), AIR 3.7 kHz, WHISPER 1.3 kHz, INPUT 0.7 kHz |
 
+**Attacks (0.3).** At an attack (the level jumping 7 dB over its recent average, 60 ms
+apart at least) the pitch's median (STEADY) starts again: what came before says nothing
+about the new note. In NOTES the note waits until its pitch is known (a new pitch, or half
+an analysis window for a repeated note), and the note it interrupts is damped (a string
+plucked again) without taking the new attack's loudness. Measured (`--analyse`, plucked
+notes with leaps of 5 – 12 semitones, ALIGNED): time on a wrong pitch after an attack
+53 ms on average in 0.2, 25 ms in FOLLOW, 15 ms in NOTES; the share of the attacks' energy
+on a wrong pitch 38.5 % → 10.3 % → 6.0 %. FOLLOW is otherwise unchanged: with the restart
+off, the 60 presets of 0.2 render the same (difference under −130 dB).
+
+**Harmony (0.3).** Up to three more voices at ±24 semitones from the played note, each with
+its level and pan. With QUANTIZE on they land in the scale: an interval out of it goes to
+the nearer degree, between two towards the played note (a "+4" is a minor third in minor,
+a major third in major). Measured on an A3: +4 → C4 in A minor, C#4 in A major. Played note
+and harmonies × UNISON share 16 voices (8 per note at most).
+
+**Input (0.3).** INPUT GAIN (−12 to +24 dB) sets what the tracker and the synth hear; the
+meter shows the sweet spot (−24 to −6 dBFS). COMPRESS pulls the followed level towards
+−18 dBFS (below −40 dBFS the pull fades out: noise is not brought up). An A3 at −36 and
+−6 dBFS (30 dB apart) comes out 17.3 dB apart at 2:1, 10.9 dB at 4:1, 7.1 dB at 10:1.
+
+**FX (0.3).** DELAY: 10 ms – 2 s or synced to the host's tempo (1/32 to 1/1, triplets and
+dotted), feedback through a soft clip and a low-pass (TONE), ping-pong. REVERB: an
+eight-line feedback delay network with four diffusers, SIZE, DECAY (0.3 – 20 s), DAMP,
+PRE-DELAY. Both are sends on the synth (the dry input is untouched) and cost nothing at 0.
+Measured: repeats exactly at the set time (100 ms, 375 ms, 1.5 s); RT60 0.99 s / 2.91 s /
+7.58 s for 1 / 3 / 8 s.
+
+**Mod (0.3).** Two slots. Sources: SINE, TRIANGLE, SAW, SQUARE, RANDOM (0.02 – 20 Hz), NOTE
+ENV, LEVEL, BRIGHTNESS. Targets: PITCH (±2 st), POSITION, CUTOFF (±4 oct), RESONANCE, FORMANT
+(±12 st), LEVEL, DRIVE, BREATH, DETUNE (±50 ct).
+
 **Latency.** ALIGNED (default) delays the dry and the envelope by half an analysis window
 (1024 samples at 48 kHz, 21 ms), reported to the host: the synth lands on the notes and the
 DAW compensates. LIVE adds nothing, for playing through it (the synth then lags ~25 ms).
 The switch is not automatable: every latency change restarts the plugin in the host
 (automated, it stalled the audio for milliseconds in the host test).
 
-**CPU** (host test, one core of an i7-12700KF): 1.5 – 3 % on average at 44.1 / 48 kHz,
-2.5 – 4 % at 96 kHz. Worst single block: 16 % of its budget at 48 kHz / 64 samples, 48 % at
-96 kHz / 64 samples (the block where a hop's analysis lands).
+**CPU** (host test, one core of an i7-12700KF): 1.5 – 4 % on average at 44.1 / 48 kHz,
+3 – 5 % at 96 kHz. Worst single block: 9 – 21 % of its budget at 48 kHz / 64 samples, 37 –
+56 % at 96 kHz / 64 – 128 samples (the block where a hop's analysis lands; it varies with the
+machine's load). Everything on at once (NOTES with two notes overlapping, 16 voices each,
+three harmonies, filter, two mods, delay, reverb): 3.4 % at 48 kHz, 5.7 % at 96 kHz
+(`--analyse`, best of five).
 
 **Steady.** A quick round trip of the pitch (an octave or a fifth for a few tens of ms, at a
 note's start or in its middle) is not followed: the synth stays on the median of the pitches
@@ -56,7 +97,13 @@ playing's dynamics and brightness.
 
 | Section | Controls |
 |---|---|
-| **PITCH** | TRACK / FIXED, TRANSPOSE (±24 st), FINE, GLIDE, QUANTIZE (Off, Chromatic and the 35 scales of Ableton Live's list, from Major to Messiaen 7) and KEY, FIXED NOTE, RANGE |
+| **SOURCE** | INPUT GAIN (with the sweet spot on the meter), COMPRESS; the pitch roll (the played note and the harmonies over the last 5 s, the input's own pitch dotted) |
+| **PITCH** | TRACK / FIXED, TRANSPOSE (±24 st), FINE, GLIDE, QUANTIZE (Off, Chromatic and the 35 scales of Ableton Live's list, from Major to Messiaen 7) and KEY, TUNE (how hard QUANTIZE pulls), FIXED NOTE, RANGE |
+| **NOTES** (tab) | FOLLOW / NOTES, LEGATO, ATTACK, DECAY, SUSTAIN, RELEASE, DYNAMICS (each note at its attack's level, or the playing's level throughout) |
+| **HARMONY** (tab NOTES) | H1 – H3: on, INTERVAL (±24 st), LEVEL, PAN |
+| **DELAY** (tab FX) | MIX, TIME or SYNC + DIVISION, FEEDBACK, TONE, PING-PONG |
+| **REVERB** (tab FX) | MIX, SIZE, DECAY, DAMP, PRE-DELAY |
+| **MOD** (tab) | two slots: SOURCE, TARGET, RATE, AMOUNT, the shape drawn |
 | **TABLE** | 52 factory tables or your own, POSITION, TRACK (the input's brightness moves the position), FORMANT (imprint of the input's formants), FORMANT SHIFT |
 | **UNISON** | VOICES 1 – 8, DETUNE, WT SPREAD (each voice at another position), WIDTH |
 | **FILTER** | TYPE (OFF and the nine models), LP / BP / HP / NOTCH, CUTOFF (20 Hz – 20 kHz), RESONANCE, DRIVE, KEY TRACK, ENVELOPE, and its response drawn live (the cutoff where KEY and ENV have moved it) |
@@ -64,7 +111,8 @@ playing's dynamics and brightness.
 | **COLOR** | BREATH and its mode (FLUTE / AIR / WHISPER / INPUT), SUB (sine an octave down), TONE (low-pass), DRIVE |
 | **OUTPUT** | ALIGNED / LIVE, OUTPUT, MIX |
 
-60 presets: BASE, VOIX, SOUFFLE, CORDES, GUITARE, LEAD, PAD, TEXTURE, FX.
+72 presets: BASE, VOIX, SOUFFLE, CORDES, GUITARE, LEAD, PAD, TEXTURE, FX, and since 0.3 NOTES,
+HARMONIE, ESPACE. The sixty of 0.2 sound as before (the new controls are neutral in them).
 
 Gestures (those of STASIS, and more):
 
@@ -151,9 +199,9 @@ build-render\Release\nodal_render.exe --all input.wav renders\
 
 | Path | |
 |---|---|
-| `dsp/include/nodal/` | The DSP, C++20, header-only, no dependency: `fft` (radix-2 real FFT), `analyzer` (YIN, envelope, history), `wavetable` (spectra, factory tables, file loading), `engine` |
+| `dsp/include/nodal/` | The DSP, C++20, header-only, no dependency: `fft` (radix-2 real FFT), `analyzer` (YIN, envelope, history), `wavetable` (spectra, factory tables, file loading), `filter` (the nine models), `fx` (delay, reverb, ADSR), `engine` |
 | `plugin/Source/Params.h` | Every parameter, its unit and label (copied in `design/ui.html`) |
-| `plugin/Source/Presets.h` | 60 factory presets |
+| `plugin/Source/Presets.h` | 72 factory presets |
 | `plugin/Source/Plugin*.cpp` | JUCE 8 processor (folder browsing, state) and WebView editor |
 | `plugin/HostTest/` | `nodal_hosttest`: loads the VST3 like a DAW and stresses it |
 | `tools/render/` | `nodal_render`: measurements and renders |

@@ -307,7 +307,7 @@ void NodalEditor::timerCallback() {
     live->setProperty("level", r.levelDb.load());
     live->setProperty("bright", r.brightness.load());
     live->setProperty("out", r.outLevel.load());
-    const int voices = r.voices.load();
+    const int voices = std::clamp(r.voices.load(), 0, nodal::Engine::kMaxVoices);
     live->setProperty("voices", voices);
     juce::Array<juce::var> midi, pos, lag, gain, harm;
     for (int v = 0; v < voices; ++v) {
@@ -322,6 +322,19 @@ void NodalEditor::timerCallback() {
     live->setProperty("lag", lag);
     live->setProperty("gain", gain);
     live->setProperty("harm", harm);
+    // v0.3: the input's peak (INPUT meter), the played note and each harmony (PITCH ROLL),
+    // the newest note's envelope and how many notes have started (NOTES).
+    live->setProperty("inDb", r.inputDb.load());
+    juce::Array<juce::var> groups, groupGains;
+    for (int g = 0; g < nodal::Engine::kGroups; ++g) {
+        groups.add(r.groupMidi[size_t(g)].load());
+        groupGains.add(r.groupGain[size_t(g)].load());
+    }
+    live->setProperty("groups", groups);
+    live->setProperty("groupGains", groupGains);
+    live->setProperty("noteEnv", r.noteEnv.load());
+    live->setProperty("notes", r.notes.load());
+    live->setProperty("bpm", r.bpm.load());
     if (++ticks_ % 2 == 0) {
         juce::Array<juce::var> env;
         for (int i = 0; i < nodal::kEnvPoints; i += 2) env.add(std::round(r.env[size_t(i)].load() * 10.0f) / 10.0f);

@@ -82,6 +82,9 @@ public:
     // becomes the median after `seconds` and is followed from then on: it arrives that much
     // later; an excursion shorter than `seconds` never reaches the synth. 0: off.
     void setSteady(float seconds) { steadyFrames_ = std::clamp(int(std::lround(2.0f * seconds * sampleRate_ / float(hop_))), 0, kSteadyMax); }
+    // A new note was attacked: what came before says nothing about where the line is now, so
+    // the median starts again (a real leap at an attack is followed at once).
+    void restartSteady() { recentCount_ = 0; }
 
     // One sample in. Returns true when a new frame was just analysed.
     bool push(float x) {
