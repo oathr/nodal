@@ -2,6 +2,7 @@
 
 #include "PluginEditor.h"
 #include "Presets.h"
+#include "Dice.h"
 
 #include <BinaryData.h>
 
@@ -16,7 +17,7 @@ juce::String groupOf(const std::string& id) {
         {{"mode", "poly_sense", "articulation", "legato", "attack", "decay", "sustain", "note_release", "dynamics"}, "NOTES"},
         {{"harm1_on", "harm1_semi", "harm1_level", "harm1_pan", "harm2_on", "harm2_semi", "harm2_level", "harm2_pan", "harm3_on",
           "harm3_semi", "harm3_level", "harm3_pan"}, "HARMONY"},
-        {{"mod1_source", "mod1_target", "mod1_rate", "mod1_amount", "mod2_source", "mod2_target", "mod2_rate", "mod2_amount"}, "MOD"},
+        {{"mod1_source", "mod1_target", "mod1_rate", "mod1_amount", "mod1_sync", "mod1_div", "mod2_source", "mod2_target", "mod2_rate", "mod2_amount", "mod2_sync", "mod2_div"}, "MOD"},
         {{"delay_mix", "delay_time", "delay_sync", "delay_div", "delay_feedback", "delay_tone", "delay_pingpong"}, "DELAY"},
         {{"reverb_mix", "reverb_size", "reverb_decay", "reverb_damp", "reverb_pre"}, "REVERB"},
         {{"table", "position", "track", "formant", "formant_shift"}, "TABLE"},
@@ -117,6 +118,8 @@ NodalProcessor::NodalProcessor()
         }
     formats_.registerBasicFormats();
     folder_ = juce::File(juce::PropertiesFile(globalSettings()).getValue("tableFolder"));
+    // LOCK: a new instance starts with the locks last chosen anywhere.
+    setLocksFromText(juce::PropertiesFile(globalSettings()).getValue("locks"));
     applyPreset(0);
 }
 
@@ -146,10 +149,13 @@ void NodalProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
     const auto start = juce::Time::getHighResolutionTicks();
     const int numSamples = buffer.getNumSamples();
     if (getTotalNumInputChannels() == 1) buffer.copyFrom(1, 0, buffer, 0, 0, numSamples);
-    // The host's tempo, for DELAY SYNC (120 when the host gives none).
+    // The host's tempo and position, for DELAY and MOD SYNC (120 when the host gives none).
     if (auto* head = getPlayHead())
-        if (const auto position = head->getPosition())
+        if (const auto position = head->getPosition()) {
             if (const auto bpm = position->getBpm()) engine.setTempo(float(*bpm));
+            const auto ppq = position->getPpqPosition();
+            engine.setTransport(ppq ? *ppq : 0.0, position->getIsPlaying() && ppq.hasValue());
+        }
 
     for (size_t i = 0; i < raw_.size(); ++i) values_[i] = raw_[i]->load(std::memory_order_relaxed);
     engine.setSettings(nodal::params::toSettings(values_.data()));
@@ -184,10 +190,71 @@ void NodalProcessor::applyPreset(int index) {
     const auto& list = nodal::presets::all();
     if (index < 0 || index >= int(list.size())) return;
     const auto values = nodal::presets::valuesOf(list[size_t(index)]);
-    const auto& specs = nodal::params::all();
-    for (size_t i = 0; i < specs.size(); ++i)
-        if (auto* param = apvts.getParameter(specs[i].id.c_str())) param->setValueNotifyingHost(param->convertTo0to1(values[i]));
+    setValues(values);
     currentPreset_ = index;
+    ++tableVersion;
+    juce::MessageManager::callAsync([safe = juce::WeakReference<NodalProcessor>(this)] {
+        if (safe != nullptr && safe->onPresetChanged) safe->onPresetChanged();
+    });
+}
+
+// Every parameter but the locked ones.
+void NodalProcessor::setValues(const std::vector<float>& values) {
+    const auto& specs = nodal::params::all();
+    for (size_t i = 0; i < specs.size() && i < values.size(); ++i) {
+        if (isLockedId(specs[i].id)) continue;
+        if (auto* param = apvts.getParameter(specs[i].id.c_str())) {
+            const float to = param->convertTo0to1(values[i]);
+            if (std::abs(param->getValue() - to) < 1.0e-7f) continue;
+            param->beginChangeGesture();
+            param->setValueNotifyingHost(to);
+            param->endChangeGesture();
+        }
+    }
+}
+
+// --- LOCK and the DICE (Dice.h) ---------------------------------------------------------
+
+bool NodalProcessor::isLockedId(const std::string& id) const {
+    for (const auto& g : nodal::dice::lockGroups())
+        if (locks_.count(g.key) != 0)
+            for (const auto& i : g.ids)
+                if (i == id) return true;
+    return false;
+}
+
+void NodalProcessor::setLock(const juce::String& key, bool on) {
+    for (const auto& g : nodal::dice::lockGroups())
+        if (key == g.key) {
+            if (on) locks_.insert(g.key);
+            else locks_.erase(g.key);
+        }
+    juce::PropertiesFile settings(globalSettings());
+    settings.setValue("locks", locksText());
+    settings.saveIfNeeded();
+}
+
+juce::String NodalProcessor::locksText() const {
+    juce::StringArray keys;
+    for (const auto& k : locks_) keys.add(k);
+    return keys.joinIntoString(",");
+}
+
+void NodalProcessor::setLocksFromText(const juce::String& text) {
+    locks_.clear();
+    for (const auto& k : juce::StringArray::fromTokens(text, ",", ""))
+        for (const auto& g : nodal::dice::lockGroups())
+            if (k.trim() == g.key) locks_.insert(g.key);
+}
+
+void NodalProcessor::rollDice() {
+    const auto& specs = nodal::params::all();
+    std::vector<float> current(specs.size());
+    for (size_t i = 0; i < specs.size(); ++i) current[i] = apvts.getRawParameterValue(specs[i].id.c_str())->load();
+    std::mt19937 rng(std::random_device{}() ^ uint32_t(juce::Time::getHighResolutionTicks()));
+    setValues(nodal::dice::roll(current, rng));
+    currentPreset_ = kDicePreset;
+    ++diceRolls_;
     ++tableVersion;
     juce::MessageManager::callAsync([safe = juce::WeakReference<NodalProcessor>(this)] {
         if (safe != nullptr && safe->onPresetChanged) safe->onPresetChanged();
@@ -196,7 +263,8 @@ void NodalProcessor::applyPreset(int index) {
 
 void NodalProcessor::resetAll() {
     for (auto* param : getParameters())
-        if (auto* p = dynamic_cast<juce::RangedAudioParameter*>(param)) p->setValueNotifyingHost(p->getDefaultValue());
+        if (auto* p = dynamic_cast<juce::RangedAudioParameter*>(param))
+            if (!isLockedId(p->getParameterID().toStdString())) p->setValueNotifyingHost(p->getDefaultValue());
     currentPreset_ = -1;
     ++tableVersion;
     juce::MessageManager::callAsync([safe = juce::WeakReference<NodalProcessor>(this)] {
@@ -357,6 +425,7 @@ void NodalProcessor::getStateInformation(juce::MemoryBlock& destData) {
     auto state = apvts.copyState();
     state.setProperty("version", kStateVersion, nullptr);
     state.setProperty("preset", currentPreset_, nullptr);
+    state.setProperty("locks", locksText(), nullptr);
     state.setProperty("editorScale", editorScale, nullptr);
     state.setProperty("tableFolder", folder_.getFullPathName(), nullptr);
     state.removeChild(state.getChildWithName("USERTABLE"), nullptr);
@@ -381,6 +450,7 @@ void NodalProcessor::setStateInformation(const void* data, int sizeInBytes) {
     if (xml == nullptr || !xml->hasTagName(apvts.state.getType())) return;
     auto state = juce::ValueTree::fromXml(*xml);
     currentPreset_ = int(state.getProperty("preset", -1));
+    if (state.hasProperty("locks")) setLocksFromText(state.getProperty("locks").toString());
     editorScale = double(state.getProperty("editorScale", 0.0));
     const juce::String folder = state.getProperty("tableFolder").toString();
     if (folder.isNotEmpty()) {

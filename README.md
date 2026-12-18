@@ -142,8 +142,10 @@ playing's dynamics and brightness.
 | **HARMONY** (tab NOTES) | H1 – H3: on, INTERVAL (±24 st), LEVEL, PAN |
 | **DELAY** (tab FX) | MIX, TIME or SYNC + DIVISION, FEEDBACK, TONE, PING-PONG |
 | **REVERB** (tab FX) | MIX, SIZE, DECAY, DAMP, PRE-DELAY |
-| **MOD** (tab) | two slots: SOURCE, TARGET, RATE, AMOUNT, the shape drawn |
-| **TABLE** | 52 factory tables or your own, POSITION, TRACK (the input's brightness moves the position), FORMANT (imprint of the input's formants), FORMANT SHIFT |
+| **MOD** (tab) | two slots: SOURCE, TARGET, RATE or SYNC + DIVISION (1/32 to eight bars, on the host's grid while it plays), AMOUNT, the shape drawn with the value now. Nineteen targets: pitch, position, cutoff, resonance, formant shift, level, drive, breath, detune, WT spread, width, imprint (FORMANT), sub, tone, pan, mix, delay mix, delay feedback, reverb mix. The control a MOD moves shows its whole swing on its bar and where the MOD has it now |
+| **PRESETS** | ◀ ▶ and the menu; **LOCK** keeps what a preset, INIT or the dice would change: MIX, OUTPUT, LATENCY, MONO / POLY, TRANSPOSE, FINE, RANGE, QUANTIZE + KEY, TUNE, INPUT GAIN, COMPRESS, GATE (a padlock on each locked control; also from a control's right-click menu). Kept with the session, and the default of new instances |
+| **RANDOM** (the dice, top right) | a new sound: table, position, formant, transpose (an octave or not), unison, filter, colour, envelope, harmony, the two MODs, delay and reverb, each in a range where it stays musical. The playing settings (gate, sensitivity, steady, latency, mode) and the locked controls stay |
+| **TABLE** | 52 factory tables or your own; drag the drawing up / down (or the wheel over it) to move through the frames; POSITION, TRACK (the input's brightness moves the position), FORMANT (imprint of the input's formants), FORMANT SHIFT |
 | **UNISON** | VOICES 1 – 8, DETUNE, WT SPREAD (each voice at another position), WIDTH |
 | **FILTER** | TYPE (OFF and the nine models), LP / BP / HP / NOTCH, CUTOFF (20 Hz – 20 kHz), RESONANCE, DRIVE, KEY TRACK, ENVELOPE, and its response drawn live (the cutoff where KEY and ENV have moved it) |
 | **DETECT** (POLY) | GATE (the quietest note that can start), SENSITIVITY (how readily the network counts a key as played; 50 % as calibrated) |

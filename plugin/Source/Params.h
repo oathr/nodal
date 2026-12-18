@@ -102,9 +102,15 @@ inline const std::vector<std::string> kLatency = {"Aligned", "Live"};
 inline const std::vector<std::string> kArticulations = {"Follow", "Notes"};
 inline const std::vector<std::string> kModes = {"Mono", "Poly"};
 inline const std::vector<std::string> kModSources = {"Off", "Sine", "Triangle", "Saw", "Square", "Random", "Note Env", "Level", "Brightness"};
-inline const std::vector<std::string> kModTargets = {"None", "Pitch", "Position", "Cutoff", "Resonance", "Formant", "Level", "Drive", "Breath", "Detune"};
+inline const std::vector<std::string> kModTargets = {"None", "Pitch", "Position", "Cutoff", "Resonance", "Formant", "Level", "Drive", "Breath", "Detune",
+                                                     "Spread", "Width", "Imprint", "Sub", "Tone", "Pan", "Mix", "Delay Mix", "Delay Feedback", "Reverb Mix"};
 inline const std::vector<std::string> kDivisions = {"1/32", "1/16T", "1/16", "1/16.", "1/8T", "1/8", "1/8.", "1/4T", "1/4", "1/4.", "1/2T", "1/2", "1/2.", "1/1"};
 inline constexpr float kDivisionBeats[14] = {0.125f, 1.0f / 6.0f, 0.25f, 0.375f, 1.0f / 3.0f, 0.5f, 0.75f, 2.0f / 3.0f, 1.0f, 1.5f, 4.0f / 3.0f, 2.0f, 3.0f, 4.0f};
+// MOD SYNC: one cycle per division, up to eight bars.
+inline const std::vector<std::string> kModDivisions = {"1/32", "1/16T", "1/16", "1/16.", "1/8T", "1/8", "1/8.", "1/4T", "1/4", "1/4.", "1/2T", "1/2",
+                                                       "1/2.", "1/1", "2/1", "4/1", "8/1"};
+inline constexpr float kModDivisionBeats[17] = {0.125f, 1.0f / 6.0f, 0.25f, 0.375f, 1.0f / 3.0f, 0.5f, 0.75f, 2.0f / 3.0f, 1.0f, 1.5f, 4.0f / 3.0f,
+                                                2.0f, 3.0f, 4.0f, 8.0f, 16.0f, 32.0f};
 inline const std::vector<std::string> kFilterModels = {"Off", "Ladder", "Diode", "MS-20", "SEM", "OTA", "Digital", "Formant", "Comb", "Phaser"};
 inline const std::vector<std::string> kFilterModes = {"LP", "BP", "HP", "Notch"};
 // The TABLE menu: NODAL 0.2's twelve factory tables, "User" (index 12, where older sessions
@@ -189,10 +195,14 @@ inline const std::vector<Spec>& all() {
         {"mod1_target", "Mod 1 Target", Kind::Choice, 0.0f, kModTargets},
         {"mod1_rate", "Mod 1 Rate", Kind::Float, tModRate(1.0f), {}, [](float t) { return fmt(modRate(t) < 1.0f ? "%.2f Hz" : "%.1f Hz", modRate(t)); }},
         {"mod1_amount", "Mod 1 Amount", Kind::Float, 0.5f, {}, bipolarPct},
+        {"mod1_sync", "Mod 1 Sync", Kind::Bool, 0.0f},
+        {"mod1_div", "Mod 1 Division", Kind::Choice, 8.0f, kModDivisions},
         {"mod2_source", "Mod 2 Source", Kind::Choice, 0.0f, kModSources},
         {"mod2_target", "Mod 2 Target", Kind::Choice, 0.0f, kModTargets},
         {"mod2_rate", "Mod 2 Rate", Kind::Float, tModRate(0.2f), {}, [](float t) { return fmt(modRate(t) < 1.0f ? "%.2f Hz" : "%.1f Hz", modRate(t)); }},
         {"mod2_amount", "Mod 2 Amount", Kind::Float, 0.5f, {}, bipolarPct},
+        {"mod2_sync", "Mod 2 Sync", Kind::Bool, 0.0f},
+        {"mod2_div", "Mod 2 Division", Kind::Choice, 13.0f, kModDivisions},
         // FX: sends on the synth
         {"delay_mix", "Delay Mix", Kind::Float, 0.0f, {}, [](float t) { return t <= 0.0f ? std::string("off") : pct(t); }},
         {"delay_time", "Delay Time", Kind::Float, tDelay(0.375f), {}, [](float t) { return msText(delaySeconds(t)); }},
@@ -242,13 +252,14 @@ inline Settings toSettings(const float* v) {
                                       "harm3_semi", "harm3_level", "harm3_pan", "mod1_source", "mod1_target", "mod1_rate", "mod1_amount",
                                       "mod2_source", "mod2_target", "mod2_rate", "mod2_amount", "delay_mix", "delay_time", "delay_sync",
                                       "delay_div", "delay_feedback", "delay_tone", "delay_pingpong", "reverb_mix", "reverb_size",
-                                      "reverb_decay", "reverb_damp", "reverb_pre", "mode", "poly_sense"};
+                                      "reverb_decay", "reverb_damp", "reverb_pre", "mode", "poly_sense",
+                                      "mod1_sync", "mod1_div", "mod2_sync", "mod2_div"};
     enum { Mix, Output, Latency, PitchMode, Transpose, Fine, Glide, Quantize, Key, FixedNote, Table, Position, Track, Formant, FormantShift,
            Voices, Detune, Spread, Width, Freeze, Release, Gate, Voiced, Sensitivity, Sub, Breath, Tone, Drive, BreathMode, RangeLow, RangeHigh,
            Steady, FilterType, FilterMode, FilterCutoff, FilterRes, FilterDrive, FilterKey, FilterEnv, InputGain, Compress, Tune,
            Articulation, Legato, Attack, Decay, Sustain, NoteRelease, Dynamics, Harm1, Harm2 = Harm1 + 4, Harm3 = Harm2 + 4,
            Mod1 = Harm3 + 4, Mod2 = Mod1 + 4, DelayMix = Mod2 + 4, DelayTime, DelaySync, DelayDiv, DelayFeedback, DelayTone,
-           DelayPingPong, ReverbMix, ReverbSize, ReverbDecay, ReverbDamp, ReverbPre, Mode, PolySense, Count };
+           DelayPingPong, ReverbMix, ReverbSize, ReverbDecay, ReverbDamp, ReverbPre, Mode, PolySense, Mod1Sync, Mod1Div, Mod2Sync, Mod2Div, Count };
     static_assert(Count == sizeof(ids) / sizeof(ids[0]));
     static const auto at = [] {
         std::vector<int> map;
@@ -282,6 +293,8 @@ inline Settings toSettings(const float* v) {
     s.voiced = f(Voiced);
     s.threshold = threshold(f(Sensitivity));
     s.sub = subGain(f(Sub));
+    s.subT = f(Sub);
+    s.toneT = f(Tone);
     s.breath = f(Breath);
     s.toneHz = toneHz(f(Tone));
     s.drive = f(Drive);
@@ -321,6 +334,8 @@ inline Settings toSettings(const float* v) {
         ms.target = c(b + 1);
         ms.rateHz = modRate(f(b + 2));
         ms.amount = 2.0f * f(b + 3) - 1.0f;
+        ms.sync = c(m == 0 ? Mod1Sync : Mod2Sync) != 0;
+        ms.beats = kModDivisionBeats[size_t(std::clamp(c(m == 0 ? Mod1Div : Mod2Div), 0, 16))];
     }
     s.delayMix = f(DelayMix);
     s.delayS = delaySeconds(f(DelayTime));

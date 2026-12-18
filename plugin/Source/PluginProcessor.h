@@ -1,5 +1,7 @@
 #pragma once
 
+#include <set>
+
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_audio_processors/juce_audio_processors.h>
 
@@ -32,6 +34,14 @@ public:
     void changeProgramName(int, const juce::String&) override {}
     void applyPreset(int index);
     void resetAll();
+    // LOCK: groups of controls (Dice.h) that presets, INIT and the dice leave as they are.
+    void setLock(const juce::String& key, bool on);
+    bool isLockedId(const std::string& id) const;
+    juce::String locksText() const;  // the locked groups' keys, comma-separated
+    // DICE: a new sound (Dice.h); the preset shown becomes kDicePreset.
+    void rollDice();
+    int diceRolls() const { return diceRolls_; }
+    static constexpr int kDicePreset = -2;
     std::function<void()> onPresetChanged;  // message thread, set by the editor
 
     void getStateInformation(juce::MemoryBlock& destData) override;
@@ -68,6 +78,10 @@ private:
 
     std::vector<std::atomic<float>*> raw_;
     std::vector<float> values_;
+    void setValues(const std::vector<float>& plainValues);  // all but the locked ones, as gestures
+    void setLocksFromText(const juce::String& text);
+    std::set<std::string> locks_;
+    int diceRolls_ = 0;
     int currentPreset_ = 0;
     std::atomic<int> reportedLatency_{-1};
 

@@ -56,9 +56,28 @@ header { position: absolute; left: 20px; right: 20px; top: 14px; height: 52px; d
 .status div:nth-child(2n) { border-right: none; }
 .status div:nth-child(n+3) { border-bottom: none; }
 .status div b { color: var(--ink); font-weight: 600; font-size: 11px; letter-spacing: 0; overflow: hidden; text-overflow: ellipsis; }
-.barcode { width: 64px; border: 1px solid var(--edge); position: relative;
-  background: repeating-linear-gradient(90deg, var(--ink) 0 2px, transparent 2px 3px, var(--ink) 3px 4px, transparent 4px 7px, var(--ink) 7px 10px, transparent 10px 11px); }
-.barcode::after { content: "NDL-0.4"; position: absolute; left: 0; right: 0; bottom: -1px; background: var(--bg); text-align: center; font-size: 8px; letter-spacing: 1px; color: var(--ink2); }
+/* DICE: a new sound. Never squeezed: the preset bar gives way first. */
+header > * { flex-shrink: 0; }
+header > .presetbar { flex-shrink: 1; min-width: 0; }
+.dice { width: 64px; flex: 0 0 64px; border: 1px solid var(--edge); background: var(--card); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; cursor: pointer; color: var(--ink); }
+.dice svg { width: 30px; height: 30px; display: block; transition: transform .35s cubic-bezier(.3, 1.6, .5, 1); }
+.dice small { font-size: 8px; letter-spacing: 1.4px; color: var(--ink2); }
+.dice:hover { background: var(--butter); color: var(--dark); }
+.dice:hover small { color: var(--dark); }
+.dice.roll svg { transform: rotate(200deg) scale(.86); }
+/* LOCK: what the presets and the dice leave alone */
+.presetbar .lockbtn { width: 54px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; cursor: pointer; border-left: 1px solid var(--edge); color: var(--ink2); font-size: 8px; letter-spacing: 1.2px; }
+.presetbar .lockbtn svg { width: 11px; height: 13px; display: block; }
+.presetbar .lockbtn:hover { background: var(--paper2); color: var(--ink); }
+.presetbar .lockbtn.on { color: var(--butter); }
+.lockbadge { display: inline-block; width: 7px; height: 9px; margin-left: 5px; vertical-align: -1px; background: var(--butter);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 7 9'%3E%3Cpath d='M1.5 4V2.6a2 2 0 0 1 4 0V4H7v5H0V4zm1 0h2V2.6a1 1 0 0 0-2 0z'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 7 9'%3E%3Cpath d='M1.5 4V2.6a2 2 0 0 1 4 0V4H7v5H0V4zm1 0h2V2.6a1 1 0 0 0-2 0z'/%3E%3C/svg%3E") center / contain no-repeat; }
+.lockbadge.abs { position: absolute; top: 2px; right: 3px; margin: 0; z-index: 3; pointer-events: none; }
+/* MOD on a control: the whole swing on its bar, and where the MOD has moved it now */
+.ctl .mrange { display: none; position: absolute; top: -1px; bottom: -1px; background: var(--modc, var(--mint)); opacity: .32; pointer-events: none; }
+.ctl .mghost { display: none; position: absolute; top: -4px; bottom: -4px; width: 3px; margin-left: -1.5px; background: var(--modc, var(--mint)); pointer-events: none; z-index: 2; }
+.wtbox canvas { cursor: ns-resize; }
 
 /* Cards --------------------------------------------------------------------------------- */
 .col { position: absolute; top: 78px; bottom: 26px; display: flex; flex-direction: column; gap: 10px; }
@@ -256,13 +275,14 @@ canvas { display: block; }
     <div class="presetbar">
       <div class="arrow" id="presetPrev">&#9664;</div>
       <div class="name" id="presetName"><div class="cat" id="presetCat">BASE</div><div class="title" id="presetTitle">Miroir</div><div class="note" id="presetNote"></div></div>
+      <div class="lockbtn" id="lockBtn"><svg viewBox="0 0 11 13"><path fill="currentColor" d="M2.5 5.5V3.8a3 3 0 0 1 6 0v1.7H10V13H1V5.5zm1.4 0h3.2V3.8a1.6 1.6 0 0 0-3.2 0z"/></svg><span id="lockCount">LOCK</span></div>
       <div class="arrow" id="presetNext">&#9654;</div>
     </div>
     <div class="status">
       <div>CPU<b id="stCpu">—</b></div><div>RATE<b id="stRate">—</b></div>
       <div>LATENCY<b id="stLat">—</b></div><div>VOICES<b id="stVoices">—</b></div>
     </div>
-    <div class="barcode"></div>
+    <div class="dice" id="dice"><svg viewBox="0 0 30 30" id="diceFace"></svg><small>RANDOM</small></div>
   </header>
 
   <!-- Left: what comes in, and how it becomes a pitch -->
@@ -474,16 +494,18 @@ canvas { display: block; }
       <h2><span class="no">13</span>MOD 1<span class="code" id="mod1Code">OFF</span></h2>
       <div class="body">
         <div class="mrow"><div class="drop" data-id="mod1_source"></div><div class="drop" data-id="mod1_target"></div></div>
-        <div class="drawbox growbox"><canvas id="mod1Canvas"></canvas><span style="left:4px">SHAPE // 2 S</span></div>
-        <div class="grid2"><div class="ctl" data-id="mod1_rate"></div><div class="ctl bipolar" data-id="mod1_amount"></div></div>
+        <div class="drawbox growbox"><canvas id="mod1Canvas"></canvas><span style="left:4px" id="mod1Span">SHAPE // 2 S</span></div>
+        <div class="srow"><div class="toggle" data-toggle="mod1_sync"><span class="dot"></span>SYNC</div><div></div></div>
+        <div class="grid2"><div class="ctl" data-id="mod1_rate" id="mod1Rate"></div><div class="drop" data-id="mod1_div" id="mod1Div" style="display:none"></div><div class="ctl bipolar" data-id="mod1_amount"></div></div>
       </div>
     </div>
     <div class="card grow" style="--tint:var(--peach);--accent:var(--peach)">
       <h2><span class="no">14</span>MOD 2<span class="code" id="mod2Code">OFF</span></h2>
       <div class="body">
         <div class="mrow"><div class="drop" data-id="mod2_source"></div><div class="drop" data-id="mod2_target"></div></div>
-        <div class="drawbox growbox"><canvas id="mod2Canvas"></canvas><span style="left:4px">SHAPE // 2 S</span></div>
-        <div class="grid2"><div class="ctl" data-id="mod2_rate"></div><div class="ctl bipolar" data-id="mod2_amount"></div></div>
+        <div class="drawbox growbox"><canvas id="mod2Canvas"></canvas><span style="left:4px" id="mod2Span">SHAPE // 2 S</span></div>
+        <div class="srow"><div class="toggle" data-toggle="mod2_sync"><span class="dot"></span>SYNC</div><div></div></div>
+        <div class="grid2"><div class="ctl" data-id="mod2_rate" id="mod2Rate"></div><div class="drop" data-id="mod2_div" id="mod2Div" style="display:none"></div><div class="ctl bipolar" data-id="mod2_amount"></div></div>
       </div>
     </div>
     </div>
@@ -529,7 +551,10 @@ const choiceOf = i => i < USER_CHOICE ? i : i + 1, factoryOf = c => c < USER_CHO
 const TABLES = [...FACTORY.slice(0, USER_CHOICE), 'User', ...FACTORY.slice(USER_CHOICE)];
 const S = (kind, def, text, extra = {}) => ({ kind, def, text, ...extra });
 const MOD_SOURCES = ['Off', 'Sine', 'Triangle', 'Saw', 'Square', 'Random', 'Note Env', 'Level', 'Brightness'];
-const MOD_TARGETS = ['None', 'Pitch', 'Position', 'Cutoff', 'Resonance', 'Formant', 'Level', 'Drive', 'Breath', 'Detune'];
+const MOD_TARGETS = ['None', 'Pitch', 'Position', 'Cutoff', 'Resonance', 'Formant', 'Level', 'Drive', 'Breath', 'Detune',
+  'Spread', 'Width', 'Imprint', 'Sub', 'Tone', 'Pan', 'Mix', 'Delay Mix', 'Delay Feedback', 'Reverb Mix'];
+const MOD_DIVISIONS = ['1/32', '1/16T', '1/16', '1/16.', '1/8T', '1/8', '1/8.', '1/4T', '1/4', '1/4.', '1/2T', '1/2', '1/2.', '1/1', '2/1', '4/1', '8/1'];
+const MOD_DIVISION_BEATS = [1 / 8, 1 / 6, 1 / 4, 3 / 8, 1 / 3, 1 / 2, 3 / 4, 2 / 3, 1, 3 / 2, 4 / 3, 2, 3, 4, 8, 16, 32];
 const DIVISIONS = ['1/32', '1/16T', '1/16', '1/16.', '1/8T', '1/8', '1/8.', '1/4T', '1/4', '1/4.', '1/2T', '1/2', '1/2.', '1/1'];
 const DIVISION_BEATS = [.125, 1 / 6, .25, .375, 1 / 3, .5, .75, 2 / 3, 1, 1.5, 4 / 3, 2, 3, 4];
 // NOTES envelope in use: ARTICULATION NOTES, or POLY (always notes).
@@ -601,7 +626,9 @@ const SPECS = {
     [`mod${i + 1}_source`, S('choice', 0, null, { label: 'SOURCE', choices: MOD_SOURCES })],
     [`mod${i + 1}_target`, S('choice', 0, null, { label: 'TARGET', choices: MOD_TARGETS })],
     [`mod${i + 1}_rate`, S('slider', Math.log(rate / .02) / Math.log(1000), t => { const r = .02 * Math.pow(1000, t); return r.toFixed(r < 1 ? 2 : 1) + ' Hz'; }, { label: 'RATE' })],
-    [`mod${i + 1}_amount`, S('slider', .5, bip, { label: 'AMOUNT' })]])),
+    [`mod${i + 1}_amount`, S('slider', .5, bip, { label: 'AMOUNT' })],
+    [`mod${i + 1}_sync`, S('toggle', 0, null)],
+    [`mod${i + 1}_div`, S('choice', i ? 13 : 8, null, { label: 'DIVISION', choices: MOD_DIVISIONS })]])),
   delay_mix: S('slider', 0, t => t <= 0 ? 'off' : pct(t), { label: 'MIX' }),
   delay_time: S('slider', Math.log(37.5) / Math.log(200), t => ms(.01 * Math.pow(200, t)), { label: 'TIME' }),
   delay_sync: S('toggle', 0, null),
@@ -675,7 +702,9 @@ const HELP = {
     [`harm${i}_pan`, 'Where it sits in the stereo field.']])),
   ...Object.fromEntries([1, 2].flatMap(i => [
     [`mod${i}_source`, 'What moves: an LFO (sine, triangle, saw, square, random), the note\'s envelope, or the playing\'s level or brightness.'],
-    [`mod${i}_target`, 'What it moves: pitch (±2 st), table position, filter cutoff (±4 oct) or resonance, formants, level, drive, breath, detune.'],
+    [`mod${i}_target`, 'What it moves: pitch (±2 st), table position, filter cutoff (±4 oct), resonance, formants, level, drive, breath, detune, WT spread, width, imprint (FORMANT), sub, tone, pan, mix, the delay and reverb sends. The control it moves shows its swing.'],
+    [`mod${i}_sync`, 'On the host\'s tempo: one cycle per division, on its grid while it plays.'],
+    [`mod${i}_div`, 'SYNC: the length of one cycle, from 1/32 to eight bars.'],
     [`mod${i}_rate`, 'The LFO\'s speed.'],
     [`mod${i}_amount`, 'How much, and which way.']])),
   delay_mix: 'Echoes of the synth (off at 0: nothing computed).',
@@ -749,6 +778,7 @@ const bridge = {
     B.addEventListener('nodal_plate', open => { plate.resting = !!open; });
     for (const id of Object.keys(SPECS)) this.listen(id);
     J.getNativeFunction('getPresets')().then(r => { presets.list = r.list; presets.show(r.current); });
+    J.getNativeFunction('getLocks')().then(g => locks.set(g));
     J.getNativeFunction('ready')();
   },
   native(name, ...args) { return this.juce ? this.juce.getNativeFunction(name)(...args) : Promise.resolve(null); },
@@ -839,11 +869,26 @@ function editValue(el, id) {
   input.addEventListener('blur', () => finish(true));
 }
 
+const modTargets = {};  // control id -> its slider (MOD draws its swing on it)
 function slider(el) {
   const id = el.dataset.id, spec = SPECS[id];
   el.tabIndex = 0;
-  el.innerHTML = `<div class="top"><span class="lbl">${spec.label}</span><span class="val"></span></div><div class="bar"><div class="fill"></div><div class="mid"></div></div>`;
+  el.innerHTML = `<div class="top"><span class="lbl">${spec.label}</span><span class="val"></span></div><div class="bar"><div class="fill"></div><div class="mid"></div><div class="mrange"></div><div class="mghost"></div></div>`;
   const val = el.querySelector('.val'), fill = el.querySelector('.fill'), bar = el.querySelector('.bar');
+  // MOD: the whole swing (lo .. hi) on the bar, and where the MOD has moved the control now.
+  const mrange = el.querySelector('.mrange'), mghost = el.querySelector('.mghost');
+  let modShown = false, modKey = '';
+  el.showMod = (m, lo, hi, colour) => {
+    if (m === null) { if (modShown) { mrange.style.display = mghost.style.display = 'none'; modShown = false; modKey = ''; } return; }
+    const key = `${(m * 1000) | 0}|${(lo * 1000) | 0}|${(hi * 1000) | 0}|${colour}`;
+    if (key === modKey) return;
+    modKey = key;
+    if (!modShown) { mrange.style.display = mghost.style.display = 'block'; modShown = true; }
+    el.style.setProperty('--modc', colour);
+    mrange.style.left = (100 * lo) + '%'; mrange.style.width = Math.max(.4, 100 * (hi - lo)) + '%';
+    mghost.style.left = (100 * m) + '%';
+  };
+  modTargets[id] = el;
   const bipolar = el.classList.contains('bipolar');
   bridge.register(id, v => {
     if (bipolar) { const a = Math.min(v, .5), b = Math.max(v, .5); fill.style.left = (a * 100) + '%'; fill.style.width = ((b - a) * 100) + '%'; }
@@ -889,6 +934,7 @@ function slider(el) {
       { label: 'Type a value…', sub: 'Enter', pick: () => editValue(el, id) },
       { label: 'Minimum', sub: spec.text(0), pick: () => setOnce(id, 0) },
       { label: 'Maximum', sub: spec.text(1), pick: () => setOnce(id, 1) },
+      ...(locks.groupOf(id) ? [{ group: '—' }, { label: locks.isLocked(id) ? 'Unlock' : 'Lock across presets', sub: locks.groupOf(id).label, pick: () => locks.toggle(locks.groupOf(id).key) }] : []),
     ]);
   });
   hoverable(el, id, (d) => setOnce(id, bridge.value(id) + d));
@@ -1193,6 +1239,13 @@ range.init();
 const presets = {
   list: [], current: 0,
   show(i) {
+    if (i === DICE_PRESET) {
+      this.current = i;
+      document.getElementById('presetCat').textContent = `RANDOM // ${String(dice.rolls).padStart(3, '0')}`;
+      document.getElementById('presetTitle').textContent = 'Coup de dé';
+      document.getElementById('presetNote').textContent = 'Un son tiré au dé (les contrôles verrouillés restent). Relance, ou garde-le.';
+      return;
+    }
     this.current = i;
     const p = this.list[i];
     document.getElementById('presetCat').textContent = p ? `${p.category} // ${String(i + 1).padStart(2, '0')}` : 'INIT';
@@ -1202,6 +1255,7 @@ const presets = {
   load(i) {
     const n = this.list.length;
     if (!n) return;
+    if (this.current === DICE_PRESET && i !== this.current) i = i < 0 ? n - 1 : 0;  // after a roll: the arrows start again
     i = ((i % n) + n) % n;
     if (bridge.juce) bridge.native('loadPreset', i);
     else sim.loadPreset(i);
@@ -1218,6 +1272,132 @@ const presets = {
     showMenu(document.getElementById('presetName'), items, 420);
   },
 };
+// ======================================================================================
+// LOCK: groups of controls the presets, INIT and the dice leave as they are (Dice.h)
+// ======================================================================================
+const DICE_PRESET = -2;
+const LOCK_GROUPS = [['mix', 'MIX', ['mix']], ['output', 'OUTPUT', ['output']], ['latency', 'LATENCY (LIVE / ALIGNED)', ['latency']],
+  ['mode', 'MONO / POLY', ['mode']], ['transpose', 'TRANSPOSE', ['transpose']], ['fine', 'FINE', ['fine']], ['range', 'RANGE', ['range_low', 'range_high']],
+  ['scale', 'QUANTIZE + KEY', ['quantize', 'key']], ['tune', 'TUNE', ['tune']], ['input', 'INPUT GAIN', ['input_gain']], ['compress', 'COMPRESS', ['compress']],
+  ['gate', 'GATE', ['gate']]].map(([key, label, ids]) => ({ key, label, ids, on: false }));
+const locks = {
+  groups: LOCK_GROUPS,
+  groupOf(id) { return this.groups.find(g => g.ids.includes(id)); },
+  isLocked(id) { return !!this.groupOf(id)?.on; },
+  set(list) {
+    for (const g of list || []) { const mine = this.groups.find(x => x.key === g.key); if (mine) mine.on = !!g.on; }
+    this.refresh();
+  },
+  toggle(key) {
+    const g = this.groups.find(x => x.key === key);
+    if (!g) return;
+    if (bridge.juce) bridge.native('setLock', key, !g.on).then(list => this.set(list));
+    else { g.on = !g.on; try { localStorage.setItem('nodalLocks', this.groups.filter(x => x.on).map(x => x.key).join(',')); } catch (e) {} this.refresh(); }
+  },
+  // Where each group shows its padlock: on the control's label, or in the corner of a block.
+  elements(g) {
+    if (g.key === 'mode') return [[document.getElementById('modeSw'), true]];
+    if (g.key === 'range') return [[document.getElementById('range').querySelector('.lbl'), false]];
+    if (g.key === 'latency') return [[document.querySelector('[data-choice="latency"]'), true]];
+    return g.ids.map(id => {
+      const ctl = document.querySelector(`.ctl[data-id="${id}"] .lbl`);
+      if (ctl) return [ctl, false];
+      const drop = document.querySelector(`.drop[data-id="${id}"] .lbl`);
+      return [drop, false];
+    }).filter(([e]) => e);
+  },
+  refresh() {
+    document.querySelectorAll('.lockbadge').forEach(b => b.remove());
+    for (const g of this.groups) {
+      if (!g.on) continue;
+      for (const [el, corner] of this.elements(g)) {
+        const b = document.createElement('i'); b.className = 'lockbadge' + (corner ? ' abs' : '');
+        if (corner && getComputedStyle(el).position === 'static') el.style.position = 'relative';
+        el.append(b);
+      }
+    }
+    const n = this.groups.filter(g => g.on).length;
+    document.getElementById('lockCount').textContent = n ? `LOCK ${n}` : 'LOCK';
+    document.getElementById('lockBtn').classList.toggle('on', n > 0);
+  },
+  menu() {
+    const items = [{ group: 'KEPT WHEN A PRESET OR THE DICE CHANGES THE SOUND' }];
+    for (const g of this.groups) items.push({ label: g.label, on: g.on, sub: g.on ? 'LOCKED' : '', pick: () => { this.toggle(g.key); setTimeout(() => this.menu(), 0); } });
+    items.push({ group: '—' }, { label: 'Unlock all', pick: () => this.groups.filter(g => g.on).forEach(g => this.toggle(g.key)) });
+    showMenu(document.getElementById('lockBtn'), items, 300);
+  },
+};
+document.getElementById('lockBtn').addEventListener('click', () => locks.menu());
+document.getElementById('lockBtn').addEventListener('pointerenter', () => { help.innerHTML = '<b>LOCK</b>' + escapeHtml('What the presets, INIT and the dice leave as it is: levels, latency, mode, pitch, range, scale, input, gate. Right-click a control to lock it too.'); });
+document.getElementById('lockBtn').addEventListener('pointerleave', () => showHelp(null));
+try { const saved = (localStorage.getItem('nodalLocks') || '').split(','); for (const g of LOCK_GROUPS) g.on = saved.includes(g.key); } catch (e) {}
+locks.refresh();
+
+// ======================================================================================
+// DICE: a new sound (the processor draws it: Dice.h; the preview, roughly the same)
+// ======================================================================================
+const dice = {
+  rolls: 0, face: 5,
+  draw() {
+    const pips = { 1: [[15, 15]], 2: [[9, 9], [21, 21]], 3: [[8, 8], [15, 15], [22, 22]], 4: [[9, 9], [21, 9], [9, 21], [21, 21]],
+      5: [[8, 8], [22, 8], [15, 15], [8, 22], [22, 22]], 6: [[9, 7.5], [21, 7.5], [9, 15], [21, 15], [9, 22.5], [21, 22.5]] }[this.face];
+    document.getElementById('diceFace').innerHTML = '<rect x="1.5" y="1.5" width="27" height="27" rx="6" fill="none" stroke="currentColor" stroke-width="1.6"/>'
+      + pips.map(([x, y]) => `<circle cx="${x}" cy="${y}" r="2.6" fill="currentColor"/>`).join('');
+  },
+  roll() {
+    this.rolls++;
+    let f; do { f = 1 + Math.floor(Math.random() * 6); } while (f === this.face);
+    this.face = f;
+    const el = document.getElementById('dice');
+    el.classList.add('roll');
+    setTimeout(() => { this.draw(); el.classList.remove('roll'); }, 180);
+    if (bridge.juce) bridge.native('rollDice');
+    else { sim.roll(); presets.show(DICE_PRESET); }
+  },
+};
+dice.draw();
+document.getElementById('dice').addEventListener('click', () => dice.roll());
+document.getElementById('dice').addEventListener('pointerenter', () => { help.innerHTML = '<b>RANDOM</b>' + escapeHtml('A new sound from the table, unison, filter, colour, envelope, harmony, MOD and FX. Locked controls stay. The playing settings (gate, sensitivity, latency) are never drawn.'); });
+document.getElementById('dice').addEventListener('pointerleave', () => showHelp(null));
+
+// ======================================================================================
+// MOD on the controls: each target's swing and where it is now (like STASIS)
+// ======================================================================================
+// Each target: its control, and the control's value moved by the MOD's value v (as the
+// engine moves it: Engine::hopUpdate). PAN has no control.
+const MOD_MAP = {
+  1: ['transpose', (t, v) => t + 2 * v / 48], 2: ['position', (t, v) => t + .5 * v], 3: ['filter_cutoff', (t, v) => t + 4 * v / Math.log2(1000)],
+  4: ['filter_res', (t, v) => t + .5 * v], 5: ['formant_shift', (t, v) => t + .5 * v],
+  6: ['output', (t, v) => t + 20 * Math.log10(Math.max(1e-3, Math.min(2, 1 + .9 * v))) / 36], 7: ['drive', (t, v) => t + v], 8: ['breath', (t, v) => t + v],
+  9: ['detune', (t, v) => Math.sqrt(Math.min(1, Math.max(0, t * t + v)))], 10: ['spread', (t, v) => t + v], 11: ['width', (t, v) => t + v],
+  12: ['formant', (t, v) => t + v], 13: ['sub', (t, v) => t + v], 14: ['tone', (t, v) => t + v], 16: ['mix', (t, v) => t + v],
+  17: ['delay_mix', (t, v) => t + v], 18: ['delay_feedback', (t, v) => t + v], 19: ['reverb_mix', (t, v) => t + v],
+};
+const modView = {
+  shown: new Set(),
+  update() {
+    const now = new Map();  // control id -> { m, lo, hi, colour }
+    for (const i of [1, 2]) {
+      const src = Math.round(bridge.value(`mod${i}_source`)), tgt = Math.round(bridge.value(`mod${i}_target`)), a = 2 * bridge.value(`mod${i}_amount`) - 1;
+      if (!src || !tgt || Math.abs(a) < .001 || !MOD_MAP[tgt]) continue;
+      const [id] = MOD_MAP[tgt], v = (live.mod && live.mod[i - 1]) || 0;
+      const lo = src >= 6 ? Math.min(0, a) : -Math.abs(a), hi = src >= 6 ? Math.max(0, a) : Math.abs(a);
+      const e = now.get(id) || { tgt, v: 0, lo: 0, hi: 0, colour: i === 1 ? 'var(--mint)' : 'var(--peach)' };
+      e.v += v; e.lo += lo; e.hi += hi;
+      now.set(id, e);
+    }
+    const clamp = x => Math.min(1, Math.max(0, x));
+    for (const [id, e] of now) {
+      const el = modTargets[id];
+      if (!el) continue;
+      const f = MOD_MAP[e.tgt][1], t = bridge.value(id), a = clamp(f(t, e.lo)), b = clamp(f(t, e.hi));
+      el.showMod(clamp(f(t, e.v)), Math.min(a, b), Math.max(a, b), e.colour);
+    }
+    for (const id of this.shown) if (!now.has(id) && modTargets[id]) modTargets[id].showMod(null);
+    this.shown = new Set(now.keys());
+  },
+};
+
 document.getElementById('presetPrev').addEventListener('click', () => presets.load(presets.current - 1));
 document.getElementById('presetNext').addEventListener('click', () => presets.load(presets.current + 1));
 document.getElementById('presetName').addEventListener('click', () => presets.menu());
@@ -1329,6 +1509,10 @@ bridge.register('delay_sync', v => {
   document.getElementById('delayTime').style.display = v ? 'none' : '';
   document.getElementById('delayDiv').style.display = v ? '' : 'none';
 });
+for (const i of [1, 2]) bridge.register(`mod${i}_sync`, v => {
+  document.getElementById(`mod${i}Rate`).style.display = v ? 'none' : '';
+  document.getElementById(`mod${i}Div`).style.display = v ? '' : 'none';
+});
 for (const i of [1, 2, 3]) bridge.register(`harm${i}_on`, v => {
   for (const k of ['semi', 'level', 'pan']) document.querySelector(`[data-id="harm${i}_${k}"]`).classList.toggle('dim', !v);
 });
@@ -1369,6 +1553,19 @@ const sim = {
     document.getElementById('stLat').textContent = '21.3 ms';
   },
   loadPreset(i) { presets.show(i); },
+  // The dice, roughly as Dice.h draws it (the preview has no engine).
+  roll() {
+    const r = (a, b) => a + (b - a) * Math.random(), ch = p => Math.random() < p, pick = n => Math.floor(Math.random() * n);
+    const draw = {
+      table: () => { let c = pick(FACTORY.length); return c >= USER_CHOICE ? c + 1 : c; }, position: () => r(0, 1), formant: () => ch(.5) ? 0 : r(.3, 1),
+      voices: () => pick(5), spread: () => r(0, .6), width: () => r(.3, 1), filter_type: () => ch(.4) ? 0 : 1 + pick(9), filter_cutoff: () => r(.4, .9),
+      filter_res: () => r(0, .7), sub: () => ch(.7) ? 0 : r(.4, .8), breath: () => ch(.75) ? 0 : r(.15, .45), tone: () => ch(.6) ? 1 : r(.5, .95),
+      drive: () => ch(.6) ? 0 : r(0, .5), mod1_source: () => ch(.5) ? 0 : 1 + pick(8), mod1_target: () => 1 + pick(19), mod1_amount: () => r(.2, .8),
+      mod2_source: () => ch(.5) ? 0 : 1 + pick(8), mod2_target: () => 1 + pick(19), mod2_amount: () => r(.2, .8),
+      delay_mix: () => ch(.6) ? 0 : r(.1, .35), reverb_mix: () => ch(.4) ? 0 : r(.1, .5),
+    };
+    for (const id in draw) if (!locks.isLocked(id)) bridge.set(id, draw[id]());
+  },
   reset() { for (const id in SPECS) bridge.set(id, SPECS[id].def); },
   changed(id) { if (id === 'table') { const c = Math.round(bridge.value('table')); if (c !== USER_CHOICE) this.factory(factoryOf(c)); } },
   tableStep(d) { const n = FACTORY.length, c = Math.round(bridge.value('table')); bridge.set('table', choiceOf(((factoryOf(c === USER_CHOICE ? 0 : c) + d) % n + n) % n)); },
@@ -1452,6 +1649,16 @@ const sim = {
     const a = .001 * Math.pow(2000, bridge.value('attack')), d = .005 * Math.pow(1000, bridge.value('decay')), su = bridge.value('sustain');
     live.noteEnv = !notesMode ? 1 : on ? (local < a ? local / a : su + (1 - su) * Math.exp(-(local - a) / (d / 6.9))) : live.noteEnv * .8;
     live.groupGains = live.groupGains.map(x => x * live.noteEnv);
+    // MOD: each slot's value now (after AMOUNT), as the engine reports it.
+    live.bpm = 120;
+    live.mod = [1, 2].map(i => {
+      const src = Math.round(bridge.value(`mod${i}_source`)), a = 2 * bridge.value(`mod${i}_amount`) - 1;
+      const rate = bridge.value(`mod${i}_sync`) > .5 ? 2 / MOD_DIVISION_BEATS[Math.round(bridge.value(`mod${i}_div`))] : .02 * Math.pow(1000, bridge.value(`mod${i}_rate`));
+      const ph = (t * rate) % 1;
+      const v = [0, Math.sin(2 * Math.PI * ph), 1 - 4 * Math.abs(ph - .5), 2 * ph - 1, ph < .5 ? 1 : -1, Math.sin(9.1 * Math.floor(t * rate)),
+        live.noteEnv ?? 1, Math.min(1, Math.max(0, (live.level + 50) / 50)), live.bright][src] || 0;
+      return v * a;
+    });
     live.poly = Math.round(bridge.value('mode')) === 1;
     if (live.poly) {
       const third = scale && !scale.includes(((played + 4 - key) % 12 + 12) % 12) ? 3 : 4, chord = [-12, 0, third, 7];
@@ -1538,6 +1745,30 @@ function drawEnvelope() {
       g.fillRect(xx - .5, h - (k <= 8 ? 8 : 4), 1, k <= 8 ? 8 : 4);
     }
   }
+}
+
+// The table's drawing: drag up / down (or the wheel) moves POSITION through its frames.
+{
+  const c = document.getElementById('wtCanvas');
+  let drag = null;
+  c.addEventListener('pointerdown', e => {
+    if (e.button !== 0) return;
+    c.setPointerCapture(e.pointerId);
+    bridge.drag('position', true);
+    drag = { y: e.clientY, h: c.getBoundingClientRect().height };
+  });
+  c.addEventListener('pointermove', e => {
+    if (!drag) return;
+    const d = drag.y - e.clientY;
+    drag.y = e.clientY;
+    bridge.set('position', bridge.value('position') + (fine(e) ? .1 : 1) * d / Math.max(120, 2 * drag.h));  // two heights: the whole table
+  });
+  const end = () => { if (drag) { drag = null; bridge.drag('position', false); } };
+  c.addEventListener('pointerup', end);
+  c.addEventListener('pointercancel', end);
+  c.addEventListener('dblclick', () => setOnce('position', SPECS.position.def));
+  c.addEventListener('wheel', e => { e.preventDefault(); setOnce('position', bridge.value('position') - Math.sign(e.deltaY) * (fine(e) ? .001 : .01)); }, { passive: false });
+  hoverable(c, 'position', d => setOnce('position', bridge.value('position') + d));
 }
 
 function drawTable() {
@@ -1709,7 +1940,9 @@ function drawReverb() {
 const modHist = [[], []];
 function drawMod(i) {
   const id = k => `mod${i}_${k}`, src = Math.round(bridge.value(id('source'))), tgt = Math.round(bridge.value(id('target')));
-  const rate = .02 * Math.pow(1000, bridge.value(id('rate'))), set = 2 * bridge.value(id('amount')) - 1;
+  const synced = bridge.value(id('sync')) > .5, bpm = live.bpm || 120;
+  const rate = synced ? bpm / 60 / MOD_DIVISION_BEATS[Math.round(bridge.value(id('div')))] : .02 * Math.pow(1000, bridge.value(id('rate'))), set = 2 * bridge.value(id('amount')) - 1;
+  document.getElementById(`mod${i}Span`).textContent = synced ? `SHAPE // 2 S AT ${Math.round(bpm)} BPM` : 'SHAPE // 2 S';
   const ghost = Math.abs(set) < .05, amount = ghost ? 1 : set;  // AMOUNT at 0: the shape, faint
   const hist = modHist[i - 1];
   const value = src === 6 ? (notesOn() ? live.noteEnv ?? 0 : 1)
@@ -1738,6 +1971,12 @@ function drawMod(i) {
     const steps = Math.max(1, Math.min(80, Math.round(2 * rate))); for (let k = 0; k < steps; k++) { const v = yy(amount * rnd()); g.lineTo(8 + k / steps * (w - 16), v); g.lineTo(8 + (k + 1) / steps * (w - 16), v); } }
   else hist.forEach((v, k) => g.lineTo(8 + k / 59 * (w - 16), yy(amount * v)));
   g.strokeStyle = i === 1 ? css('--mint') : css('--peach'); g.lineWidth = 1.6; g.globalAlpha = tgt && !ghost ? 1 : .3; g.stroke(); g.globalAlpha = 1;
+  // Where the MOD is now (the value it adds), on the left edge.
+  if (tgt && !ghost && live.mod) {
+    const v = live.mod[i - 1] || 0;
+    g.fillStyle = i === 1 ? css('--mint') : css('--peach');
+    g.beginPath(); g.arc(8, yy(v), 3.5, 0, 2 * Math.PI); g.fill();
+  }
   g.fillStyle = INK2; g.font = '9px Plex, monospace';
   if (!tgt) g.fillText('NO TARGET', w - 70, top + 9);
   else if (ghost) g.fillText('AMOUNT 0: RAISE IT', w - 118, top + 9);
@@ -2397,6 +2636,7 @@ function frame(now) {
   else if (tabs.current === 'notes') drawAdsr();
   else if (tabs.current === 'fx') { drawDelay(); drawReverb(); }
   else { drawMod(1); drawMod(2); }
+  modView.update();
   range.draw();
   if (!plate.resting) plate.draw(dt);
 }
@@ -2411,6 +2651,7 @@ if (window.__JUCE__ && PLATE_VIEW) {  // no relays here: only the live state, an
 } else if (window.__JUCE__) bridge.connect(await import('./juce/index.js'));
 else {
   sim.start();
+  window.__nodal = { bridge, locks, live, dice, presets };  // the browser preview only: for checking the page
   // ?demo=1 (browser only, for the README's picture): NOTES, two harmonies in A minor, and
   // five seconds already played so the pitch roll is full.
   if (new URLSearchParams(location.search).get('demo')) {

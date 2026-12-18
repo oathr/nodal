@@ -2,6 +2,8 @@
 
 #include <BinaryData.h>
 
+#include "Dice.h"
+
 #include "Presets.h"
 
 namespace {
@@ -82,6 +84,21 @@ void NodalEditor::closePlateWindow() {
     webView_.emitEventIfBrowserIsVisible("nodal_plate", false);
 }
 
+juce::var NodalEditor::locksVar() const {
+    juce::Array<juce::var> list;
+    for (const auto& g : nodal::dice::lockGroups()) {
+        auto* item = new juce::DynamicObject();
+        item->setProperty("key", g.key);
+        item->setProperty("label", g.label);
+        juce::Array<juce::var> ids;
+        for (const auto& id : g.ids) ids.add(juce::String(id));
+        item->setProperty("ids", ids);
+        item->setProperty("on", processor_.isLockedId(g.ids.front()));
+        list.add(juce::var(item));
+    }
+    return list;
+}
+
 NodalEditor::Relays NodalEditor::createRelays() {
     using namespace nodal::params;
     Relays r;
@@ -114,6 +131,16 @@ juce::WebBrowserComponent::Options NodalEditor::createOptions(Relays& relays) {
                        .withNativeFunction("loadPreset", [this](const juce::Array<juce::var>& args, auto complete) {
                            if (!args.isEmpty()) processor_.applyPreset(int(args[0]));
                            complete(juce::var());
+                       })
+                       // LOCK: the groups, which are locked; DICE: a new sound.
+                       .withNativeFunction("getLocks", [this](const juce::Array<juce::var>&, auto complete) { complete(locksVar()); })
+                       .withNativeFunction("setLock", [this](const juce::Array<juce::var>& args, auto complete) {
+                           if (args.size() >= 2) processor_.setLock(args[0].toString(), bool(args[1]));
+                           complete(locksVar());
+                       })
+                       .withNativeFunction("rollDice", [this](const juce::Array<juce::var>&, auto complete) {
+                           processor_.rollDice();
+                           complete(processor_.diceRolls());
                        })
                        .withNativeFunction("resetAll", [this](const juce::Array<juce::var>&, auto complete) {
                            processor_.resetAll();
@@ -342,6 +369,7 @@ void NodalEditor::timerCallback() {
     }
     live->setProperty("polyMidi", polyMidi);
     live->setProperty("polyGain", polyGain);
+    live->setProperty("mod", juce::Array<juce::var>{r.mod[0].load(), r.mod[1].load()});
     live->setProperty("notes", r.notes.load());
     live->setProperty("bpm", r.bpm.load());
     if (++ticks_ % 2 == 0) {
