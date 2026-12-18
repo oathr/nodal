@@ -11,7 +11,7 @@ juce::String groupOf(const std::string& id) {
     static const std::vector<std::pair<std::vector<std::string>, const char*>> groups = {
         {{"input_gain", "compress"}, "INPUT"},
         {{"pitch_mode", "transpose", "fine", "glide", "quantize", "key", "tune", "fixed_note", "range_low", "range_high"}, "PITCH"},
-        {{"articulation", "legato", "attack", "decay", "sustain", "note_release", "dynamics"}, "NOTES"},
+        {{"mode", "poly_sense", "articulation", "legato", "attack", "decay", "sustain", "note_release", "dynamics"}, "NOTES"},
         {{"harm1_on", "harm1_semi", "harm1_level", "harm1_pan", "harm2_on", "harm2_semi", "harm2_level", "harm2_pan", "harm3_on",
           "harm3_semi", "harm3_level", "harm3_pan"}, "HARMONY"},
         {{"mod1_source", "mod1_target", "mod1_rate", "mod1_amount", "mod2_source", "mod2_target", "mod2_rate", "mod2_amount"}, "MOD"},
@@ -68,9 +68,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout createLayout() {
             case Kind::Choice: {
                 juce::StringArray choices;
                 for (const auto& c : s.choices) choices.add(c);
-                // ALIGNED / LIVE changes the latency, and every change restarts the plugin in
+                // ALIGNED / LIVE and MONO / POLY change the latency, and every change restarts the plugin in
                 // the host: not automatable (measured: automated, it stalled the audio for ms).
-                const auto attributes = juce::AudioParameterChoiceAttributes().withAutomatable(s.id != "latency");
+                const auto attributes = juce::AudioParameterChoiceAttributes().withAutomatable(s.id != "latency" && s.id != "mode");
                 group->addChild(std::make_unique<juce::AudioParameterChoice>(id, juce::String(s.name), choices, int(s.defaultValue), attributes));
                 break;
             }
@@ -154,7 +154,8 @@ void NodalProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
 
 void NodalProcessor::handleAsyncUpdate() {
     const bool aligned = int(std::lround(apvts.getRawParameterValue("latency")->load())) == 0;
-    const int latency = engine.latencySamples(aligned);
+    const bool poly = int(std::lround(apvts.getRawParameterValue("mode")->load())) == 1;
+    const int latency = engine.latencySamples(aligned, poly);
     if (latency == reportedLatency_.load()) return;
     reportedLatency_ = latency;
     setLatencySamples(latency);

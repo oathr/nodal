@@ -6,6 +6,12 @@ a wavetable you choose. A MIX control sets how much of the transformation you he
 
 It is an effect, not an instrument: no MIDI, the performance is the controller.
 
+**0.4** adds **POLY**: chords. A big **MONO / POLY** switch at the top. MONO is the line of
+0.3 (voice, flute, a solo: every bend followed). POLY is for a piano, a guitar, a harp:
+every key heard becomes its own note, on its key, with the NOTES envelope — nothing bends,
+nothing jumps between the notes of a chord. A cheap piano becomes a sine piano, a pad, a
+pluck, a dark drone: 16 POLY presets.
+
 **0.3** adds what makes a played line sound like a synth part rather than a shadow of the
 input: **NOTES** (each attack starts a note with its own envelope, only once its pitch is
 known), **HARMONY** (three more voices, in key), **INPUT** gain and **COMPRESS**, **DELAY**
@@ -26,6 +32,28 @@ Every 5.3 ms (one *hop*) the input is analysed and drives up to eight wavetable 
 | **Voices** | Each voice rebuilds its single cycle once per hop from the table's harmonic spectra: only harmonics under 0.45 × the sample rate (band-limited by construction), shaped by the input's formants (FORMANT), normalised to RMS 1, crossfaded over the hop | off-harmonic energy ≤ -49 dB from C4 to G7 (saw, sync ×8, 3-step digital) |
 | **Filter** | One stereo filter on the synth, nine models, zero-delay feedback (stable up to Nyquist), saturating where the circuit does: LADDER (Moog, 24 dB), DIODE (TB-303), MS-20 (Korg 35, screaming resonance), SEM (Oberheim, 12 dB state-variable), OTA (CEM 3320 / Prophet-5), DIGITAL (clean), FORMANT (three band-passes on a vowel, A → U along the cutoff), COMB (+ / −), PHASER (four all-passes). LP / BP / HP / NOTCH where the model has them. KEY: the cutoff follows the synth's note; ENV: the playing's level opens or closes it (up to 5 octaves) | every model and mode stays finite and under +6 dB on white noise at full resonance and drive with the cutoff swept 20 Hz → 20 kHz (a soft limit at the output); LP at 1 kHz: −37 dB at 8 kHz for the 12 dB models, −72 to −74 dB for the 24 dB ones; 0.04 – 0.37 % of a core per channel |
 | **Breath** | What is not periodic (breath, bow, consonants) is resynthesised as noise, louder when the input is less periodic. Four colours: FLUTE (jet noise in narrow bands on the synth's own harmonics, over a soft hiss), AIR (bright hiss), WHISPER (the input's vowels), INPUT (the input's own spectrum, the darkest) | A touch, not a layer: squared curve, at most 10 dB under the synth (FLUTE), -30 dB around 30 %; off by default, in 14 presets at -32 to -17 dB. Spectral centroid on an A4 voice: FLUTE 1.9 kHz (36 % on the harmonics, 8 % for plain noise), AIR 3.7 kHz, WHISPER 1.3 kHz, INPUT 0.7 kHz |
+
+**POLY (0.4).** A second tracker (dsp/include/nodal/poly.h) listens on the semitone grid
+from E1 to C8. Each hop: two spectra (4096 and 2048 points at 44.1 / 48 kHz: the long one
+under C4, the short one above), their peaks, and for each key a harmonic salience (Klapuri's
+weights, the partials of a string allowed to sit sharp: the stiffness is learnt, as is the
+instrument's tuning). Notes start at an **attack**: the spectral flux jumps, and the keys
+are searched in what the attack *added* (the spectrum after it minus the one before), the
+loudest first, each found note's harmonics taken away (capped by its neighbours' level, so
+a shared partial is shared), a key confirmed on two hops in a row, eight at most per attack.
+While a note sounds its level follows its own learnt spectrum (a few non-negative updates
+per hop, the notes sharing their partials); it ends when it falls 40 dB under its attack,
+drops quickly, or is only the harmonic of a much louder note. A note held without an
+attack (a pad, a swell) starts after 50 ms if it does not decay. Ten notes at once, six
+voices each; QUANTIZE drops the keys outside the scale, TRANSPOSE / RANGE / HARMONY apply
+to every note. Latency in ALIGNED: one analysis window (43 ms at 48 kHz).
+
+Measured (`nodal_render --polytrack`): on a cheap piano playing the melody of the reference
+video (72 notes, up to 13 at once) 62 notes are found 43 ms after their attack on average,
+with 12 false notes (2 outside the chord); the pitch classes are wrong 3.6 % of the time. A
+C–E–G chord: 3 / 3, nothing else. The tracker costs about 1 % of a core; the heaviest POLY
+preset (10 notes × 7 voices) 7 – 11 % at 44.1 – 96 kHz. MONO is untouched: the 72 presets
+of 0.3 render bit for bit the same.
 
 **Attacks (0.3).** At an attack (the level jumping 7 dB over its recent average, 60 ms
 apart at least) the pitch's median (STEADY) starts again: what came before says nothing
@@ -97,6 +125,7 @@ playing's dynamics and brightness.
 
 | Section | Controls |
 |---|---|
+| **MONO / POLY** | at the top: one line (voice, solo) or chords (piano, guitar). In POLY the controls of the line (TRACK / FIXED, GLIDE, FIXED NOTE, STEADY, VOICED ONLY, SENSITIVITY, FOLLOW / NOTES, LEGATO, RELEASE) are hidden |
 | **SOURCE** | INPUT GAIN (with the sweet spot on the meter), COMPRESS; the pitch roll (the played note and the harmonies over the last 5 s, the input's own pitch dotted) |
 | **PITCH** | TRACK / FIXED, TRANSPOSE (±24 st), FINE, GLIDE, QUANTIZE (Off, Chromatic and the 35 scales of Ableton Live's list, from Major to Messiaen 7) and KEY, TUNE (how hard QUANTIZE pulls), FIXED NOTE, RANGE |
 | **NOTES** (tab) | FOLLOW / NOTES, LEGATO, ATTACK, DECAY, SUSTAIN, RELEASE, DYNAMICS (each note at its attack's level, or the playing's level throughout) |
@@ -107,12 +136,15 @@ playing's dynamics and brightness.
 | **TABLE** | 52 factory tables or your own, POSITION, TRACK (the input's brightness moves the position), FORMANT (imprint of the input's formants), FORMANT SHIFT |
 | **UNISON** | VOICES 1 – 8, DETUNE, WT SPREAD (each voice at another position), WIDTH |
 | **FILTER** | TYPE (OFF and the nine models), LP / BP / HP / NOTCH, CUTOFF (20 Hz – 20 kHz), RESONANCE, DRIVE, KEY TRACK, ENVELOPE, and its response drawn live (the cutoff where KEY and ENV have moved it) |
-| **DYNAMICS** | RELEASE (time to fall 30 dB, 50 ms – 4 s), GATE, VOICED ONLY (mutes the synth on unpitched sounds), SENSITIVITY (pitch detection threshold), STEADY (0 – 120 ms: round trips shorter than this are ignored) |
+| **DETECT** (POLY) | GATE (the quietest note that can start), DEPTH (10 – 32 dB: how far under the loudest note of a chord a note is still heard) |
+| **DYNAMICS** (MONO) | RELEASE (time to fall 30 dB, 50 ms – 4 s), GATE, VOICED ONLY (mutes the synth on unpitched sounds), SENSITIVITY (pitch detection threshold), STEADY (0 – 120 ms: round trips shorter than this are ignored) |
 | **COLOR** | BREATH and its mode (FLUTE / AIR / WHISPER / INPUT), SUB (sine an octave down), TONE (low-pass), DRIVE |
 | **OUTPUT** | ALIGNED / LIVE, OUTPUT, MIX |
 
-72 presets: BASE, VOIX, SOUFFLE, CORDES, GUITARE, LEAD, PAD, TEXTURE, FX, and since 0.3 NOTES,
-HARMONIE, ESPACE. The sixty of 0.2 sound as before (the new controls are neutral in them).
+88 presets: BASE, VOIX, SOUFFLE, CORDES, GUITARE, LEAD, PAD, TEXTURE, FX, since 0.3 NOTES,
+HARMONIE, ESPACE, and since 0.4 sixteen POLY presets (sine piano, music box, cotton pad,
+super saw, dark pad, deep bass, far bells…), level-matched on a real piano (−22 dB RMS).
+The sixty of 0.2 sound as before (the new controls are neutral in them).
 
 Gestures (those of STASIS, and more):
 

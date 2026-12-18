@@ -11,6 +11,7 @@
 
 #include "../../plugin/Source/Presets.h"
 #include "wav.h"
+#include "../../dsp/include/nodal/poly.h"
 
 using namespace nodal;
 
@@ -637,6 +638,137 @@ void measureRange() {
     }
 }
 
+// POLY: the tracker against a list of notes (onset offset midi per line).
+struct TruthNote { float t0, t1; int m; };
+std::vector<TruthNote> readTruth(const std::string& path) {
+    std::vector<TruthNote> v;
+    FILE* f = std::fopen(path.c_str(), "r");
+    if (!f) return v;
+    TruthNote n;
+    while (std::fscanf(f, "%f %f %d", &n.t0, &n.t1, &n.m) == 3) v.push_back(n);
+    std::fclose(f);
+    return v;
+}
+struct PolyScore { double pcWrong = 0, pcMiss = 0, pcWant = 0; int wrongClass = 0; int notes = 0, found = 0, ghosts = 0, extraAttacks = 0; double latency = 0, worst = 0; double fpFrames = 0, missFrames = 0, frames = 0, activeFrames = 0; };
+// attacks: (time, midi); frames: per hop the keys on
+PolyScore scorePoly(const std::vector<TruthNote>& truth, const std::vector<std::pair<float, int>>& attacks,
+                    const std::vector<std::pair<float, std::vector<int>>>& frames, bool verbose) {
+    PolyScore s;
+    s.notes = int(truth.size());
+    std::vector<bool> used(attacks.size(), false);
+    for (const auto& n : truth) {
+        int best = -1;
+        for (size_t a = 0; a < attacks.size(); ++a)
+            if (!used[a] && attacks[a].second == n.m && attacks[a].first >= n.t0 - 0.03f && attacks[a].first <= n.t0 + 0.15f) { best = int(a); break; }
+        if (best >= 0) {
+            used[size_t(best)] = true;
+            ++s.found;
+            const double l = attacks[size_t(best)].first - n.t0;
+            s.latency += l;
+            s.worst = std::max(s.worst, l);
+        } else if (verbose) std::printf("    missed  %6.3f s  midi %d\n", n.t0, n.m);
+    }
+    if (s.found) s.latency /= s.found;
+    for (size_t a = 0; a < attacks.size(); ++a) {
+        if (used[a]) continue;
+        // an attack on a note that sounds (a retrigger) or on a key that never plays: a ghost
+        bool sounding = false;
+        for (const auto& n : truth) if (n.m == attacks[a].second && attacks[a].first >= n.t0 && attacks[a].first <= n.t1 + 0.1f) sounding = true;
+        if (sounding) ++s.extraAttacks; else ++s.ghosts;
+        if (!sounding) {  // out of the chord's pitch classes: heard as a wrong note
+            bool inChord = false;
+            for (const auto& n : truth) if (attacks[a].first >= n.t0 - 0.05f && attacks[a].first <= n.t1 + 0.1f && (n.m - attacks[a].second) % 12 == 0) inChord = true;
+            if (!inChord) ++s.wrongClass;
+        }
+        if (verbose) {
+            std::string near;
+            for (const auto& n : truth) if (attacks[a].first >= n.t0 - 0.05f && attacks[a].first <= n.t1 + 0.1f) near += " " + std::to_string(n.m);
+            std::printf("    %s %6.3f s  midi %d   (sounding:%s)\n", sounding ? "re-attack" : "GHOST    ", attacks[a].first, attacks[a].second, near.c_str());
+        }
+    }
+    std::array<int, 128> wrongBy{}, missBy{};
+    for (const auto& [t, keys] : frames) {
+        s.frames += 1;
+        // Pitch classes (an octave error is heard as the same chord): wrong ones and missing ones.
+        {
+            int want = 0, may = 0, have = 0;
+            for (const auto& n : truth) {
+                if (t >= n.t0 - 0.02f && t <= n.t1 + 0.2f) may |= 1 << (n.m % 12);
+                if (t >= n.t0 + 0.08f && t <= n.t1 - 0.02f) want |= 1 << (n.m % 12);
+            }
+            for (const int m : keys) have |= 1 << (m % 12);
+            for (int c = 0; c < 12; ++c) {
+                if ((have >> c & 1) && !(may >> c & 1)) s.pcWrong += 1;
+                if (want >> c & 1) { s.pcWant += 1; if (!(have >> c & 1)) s.pcMiss += 1; }
+            }
+        }
+        for (const int m : keys) {
+            bool ok = false;
+            for (const auto& n : truth) if (n.m == m && t >= n.t0 - 0.02f && t <= n.t1 + 0.2f) ok = true;
+            if (!ok) s.fpFrames += 1, ++wrongBy[size_t(m)];
+        }
+        for (const auto& n : truth) {
+            if (t < n.t0 + 0.08f || t > n.t1 - 0.02f) continue;
+            s.activeFrames += 1;
+            if (std::find(keys.begin(), keys.end(), n.m) == keys.end()) s.missFrames += 1, ++missBy[size_t(n.m)];
+        }
+    }
+    if (verbose) {
+        std::printf("    wrong frames by key:");
+        for (int m = 0; m < 128; ++m) if (wrongBy[size_t(m)] > 20) std::printf(" %d:%d", m, wrongBy[size_t(m)]);
+        std::printf("\n    missing frames by key:");
+        for (int m = 0; m < 128; ++m) if (missBy[size_t(m)] > 20) std::printf(" %d:%d", m, missBy[size_t(m)]);
+        std::printf("\n");
+    }
+    return s;
+}
+int polyTrack(const std::string& inPath, const std::string& truthPath, bool verbose) {
+    Stereo audio;
+    std::string error;
+    if (!readWav(inPath, audio, error)) return std::printf("%s\n", error.c_str()), 1;
+    const auto truth = readTruth(truthPath);
+    PolyTracker pt;
+    const int hop = audio.sampleRate <= 50000.0f ? 256 : 512;
+    pt.prepare(audio.sampleRate, hop);
+    pt.setThresholds(std::getenv("P_FLOOR") ? float(std::atof(std::getenv("P_FLOOR"))) : -60.0f, std::getenv("P_RANGE") ? float(std::atof(std::getenv("P_RANGE"))) : 20.0f);
+    std::vector<std::pair<float, int>> attacks;
+    std::vector<std::pair<float, std::vector<int>>> frames;
+    const auto t0 = std::chrono::steady_clock::now();
+    for (size_t i = 0; i < audio.size(); ++i) {
+        pt.push(0.5f * (audio.left[i] + audio.right[i]));
+        if ((i + 1) % size_t(hop)) continue;
+        pt.analyse();
+        const float t = float(i + 1) / audio.sampleRate;
+        std::vector<int> on;
+        for (int m = PolyTracker::kLow; m <= PolyTracker::kHigh; ++m) {
+            const auto& k = pt.key(m);
+            if (k.on) on.push_back(m);
+            if (k.attack) attacks.push_back({t, m});
+        }
+        frames.push_back({t, on});
+    }
+    const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    if (const char* k = std::getenv("P_SEG")) {  // one key's notes, against the truth
+        const int key = std::atoi(k);
+        bool was = false;
+        float from = 0;
+        for (const auto& [t, keys] : frames) {
+            const bool on = std::find(keys.begin(), keys.end(), key) != keys.end();
+            if (on && !was) from = t;
+            if (!on && was) std::printf("    key %d on %.3f .. %.3f\n", key, from, t);
+            was = on;
+        }
+        for (const auto& n : truth) if (n.m == key) std::printf("    truth %d %.3f .. %.3f\n", key, n.t0, n.t1);
+    }
+    const PolyScore s = scorePoly(truth, attacks, frames, verbose);
+    std::printf("POLY %s: %d/%d notes found, latency avg %.1f ms worst %.1f ms, %d ghost notes (%d off the chord), %d re-attacks inside notes, "
+                "wrong-key frames %.1f %%, missing frames %.1f %%, tuning %.1f c, B %.5f, CPU %.2f %%\n     pitch classes: wrong %.1f %% of frames, missing %.1f %%\n",
+                inPath.c_str(), s.found, s.notes, 1000 * s.latency, 1000 * s.worst, s.ghosts, s.wrongClass, s.extraAttacks,
+                100 * s.fpFrames / std::max(1.0, s.frames), 100 * s.missFrames / std::max(1.0, s.activeFrames), pt.tuningCents(), pt.inharmonicity(),
+                100 * secs / (double(audio.size()) / audio.sampleRate), 100 * s.pcWrong / std::max(1.0, s.frames), 100 * s.pcMiss / std::max(1.0, s.pcWant));
+    return 0;
+}
+
 int renderFile(const std::string& inPath, const std::string& outPath, const Setup& setup) {
     Stereo audio;
     std::string error;
@@ -727,6 +859,7 @@ int main(int argc, char** argv) {
         }
         return 0;
     }
+    if (argc >= 4 && !std::strcmp(argv[1], "--polytrack")) return polyTrack(argv[2], argv[3], argc >= 5);
     if (argc >= 3 && !std::strcmp(argv[1], "--source")) {  // the voice-like test phrase, as a file
         Stereo s = voiceLike(48000.0f, {57, 60, 64, 62, 67, 64, 60, 0, 52, 55, 59, 57}, 0.9f, -14.0f);
         return writeWav(argv[2], s) ? 0 : 1;

@@ -58,7 +58,7 @@ header { position: absolute; left: 20px; right: 20px; top: 14px; height: 52px; d
 .status div b { color: var(--ink); font-weight: 600; font-size: 11px; letter-spacing: 0; overflow: hidden; text-overflow: ellipsis; }
 .barcode { width: 64px; border: 1px solid var(--edge); position: relative;
   background: repeating-linear-gradient(90deg, var(--ink) 0 2px, transparent 2px 3px, var(--ink) 3px 4px, transparent 4px 7px, var(--ink) 7px 10px, transparent 10px 11px); }
-.barcode::after { content: "NDL-0.3"; position: absolute; left: 0; right: 0; bottom: -1px; background: var(--bg); text-align: center; font-size: 8px; letter-spacing: 1px; color: var(--ink2); }
+.barcode::after { content: "NDL-0.4"; position: absolute; left: 0; right: 0; bottom: -1px; background: var(--bg); text-align: center; font-size: 8px; letter-spacing: 1px; color: var(--ink2); }
 
 /* Cards --------------------------------------------------------------------------------- */
 .col { position: absolute; top: 78px; bottom: 26px; display: flex; flex-direction: column; gap: 10px; }
@@ -67,6 +67,19 @@ header { position: absolute; left: 20px; right: 20px; top: 14px; height: 52px; d
 .card.grow > .body { flex: 1 1 auto; min-height: 0; }
 .growbox { flex: 1 1 0; min-height: 44px; }
 .grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px 12px; }
+/* 0.4: MONO / POLY, the first choice: big, in the header. Each mode shows only its controls. */
+.modesw { display: flex; border: 1px solid var(--edge); background: var(--card); }
+.modesw button { width: 104px; font-family: "Archivo"; font-weight: 900; font-stretch: 125%; font-size: 21px; letter-spacing: .5px; line-height: 1;
+  background: transparent; border: none; color: var(--ink3); cursor: pointer; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; }
+.modesw button small { font-family: "Plex", monospace; font-weight: 400; font-stretch: 100%; font-size: 8px; letter-spacing: 1px; color: inherit; opacity: .8; }
+.modesw button + button { border-left: 1px solid var(--edge); }
+.modesw button:hover { background: var(--paper2); color: var(--ink); }
+.modesw button.on[data-i="0"] { background: var(--peach); color: var(--dark); }
+.modesw button.on[data-i="1"] { background: var(--mint); color: var(--dark); }
+#stage.poly .mono-only, #stage:not(.poly) .poly-only { display: none !important; }
+#stage.poly #dynGrid { grid-template-columns: 1fr 1fr; }
+.polynote { font-size: 9.5px; letter-spacing: 1px; color: var(--ink2); line-height: 1.4; }
+.polynote b { color: var(--mint); font-weight: 600; }
 /* FILTER */
 .frow { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: end; }
 .frow .seg { height: 18px; }
@@ -239,6 +252,7 @@ canvas { display: block; }
   <div class="grain"></div>
   <header>
     <div class="mark"><div class="word">NODAL</div><div class="sub">WAVETABLE<br>RESYNTHESIS</div></div>
+    <div class="modesw" id="modeSw"><button data-i="0">MONO<small>ONE LINE · VOICE</small></button><button data-i="1">POLY<small>CHORDS · PIANO</small></button></div>
     <div class="presetbar">
       <div class="arrow" id="presetPrev">&#9664;</div>
       <div class="name" id="presetName"><div class="cat" id="presetCat">BASE</div><div class="title" id="presetTitle">Miroir</div><div class="note" id="presetNote"></div></div>
@@ -279,14 +293,14 @@ canvas { display: block; }
       </div>
     </div>
     <div class="card" style="--tint:var(--peach);--accent:var(--peach)">
-      <h2><span class="no">02</span>PITCH<span class="code">TRACK // SNAP</span></h2>
+      <h2><span class="no">02</span>PITCH<span class="code" id="pitchCode">TRACK // SNAP</span></h2>
       <div class="body">
-        <div class="seg" data-choice="pitch_mode"></div>
+        <div class="seg mono-only" data-choice="pitch_mode"></div>
         <div class="grid2">
           <div class="ctl bipolar" data-id="transpose"></div>
           <div class="ctl bipolar" data-id="fine"></div>
-          <div class="ctl" data-id="glide"></div>
-          <div class="ctl" data-id="fixed_note"></div>
+          <div class="ctl mono-only" data-id="glide"></div>
+          <div class="ctl mono-only" data-id="fixed_note"></div>
         </div>
         <div class="grid3">
           <div class="drop" data-id="quantize"></div>
@@ -302,14 +316,15 @@ canvas { display: block; }
       </div>
     </div>
     <div class="card" style="--tint:var(--butter);--accent:var(--butter)">
-      <h2><span class="no">03</span>DYNAMICS<span class="code">ENV // GATE</span></h2>
+      <h2><span class="no">03</span><span id="dynTitle">DYNAMICS</span><span class="code" id="dynCode">ENV // GATE</span></h2>
       <div class="body">
-        <div class="grid3">
-          <div class="ctl" data-id="release"></div>
+        <div class="grid3" id="dynGrid">
+          <div class="ctl mono-only" data-id="release"></div>
           <div class="ctl" data-id="gate"></div>
-          <div class="ctl" data-id="steady"></div>
+          <div class="ctl mono-only" data-id="steady"></div>
+          <div class="ctl poly-only" data-id="poly_sense"></div>
         </div>
-        <div class="grid2">
+        <div class="grid2 mono-only">
           <div class="ctl" data-id="voiced"></div>
           <div class="ctl" data-id="sensitivity"></div>
         </div>
@@ -404,7 +419,8 @@ canvas { display: block; }
     <div class="card grow" style="--tint:var(--butter);--accent:var(--butter)">
       <h2><span class="no">09</span>NOTES<span class="code" id="notesCode">FOLLOW // THE PLAYING</span></h2>
       <div class="body">
-        <div class="frow"><div class="seg" data-choice="articulation" style="height:26px"></div><div class="toggle" data-toggle="legato" style="height:26px;font-size:11px;letter-spacing:2px;padding:0 12px"><span class="dot"></span>LEGATO</div></div>
+        <div class="polynote poly-only"><b>POLY</b> · EVERY KEY HEARD IS A NOTE, WITH THIS ENVELOPE. NOTHING BENDS: EACH NOTE STAYS ON ITS KEY.</div>
+        <div class="frow mono-only"><div class="seg" data-choice="articulation" style="height:26px"></div><div class="toggle" data-toggle="legato" style="height:26px;font-size:11px;letter-spacing:2px;padding:0 12px"><span class="dot"></span>LEGATO</div></div>
         <div class="drawbox growbox"><canvas id="adsrCanvas"></canvas><span style="left:4px">ENVELOPE // A D S R</span><span style="right:4px" id="adsrNow"></span></div>
         <div class="grid2" id="adsrCtl">
           <div class="ctl" data-id="attack"></div>
@@ -480,7 +496,7 @@ canvas { display: block; }
       </div>
     </div>
   </div>
-  <div class="foot"><span id="help"></span><span>OATHR / NODAL / 0.3.0</span></div>
+  <div class="foot"><span id="help"></span><span>OATHR / NODAL / 0.4.0</span></div>
 </div>
 
 <script type="module">
@@ -516,6 +532,8 @@ const MOD_SOURCES = ['Off', 'Sine', 'Triangle', 'Saw', 'Square', 'Random', 'Note
 const MOD_TARGETS = ['None', 'Pitch', 'Position', 'Cutoff', 'Resonance', 'Formant', 'Level', 'Drive', 'Breath', 'Detune'];
 const DIVISIONS = ['1/32', '1/16T', '1/16', '1/16.', '1/8T', '1/8', '1/8.', '1/4T', '1/4', '1/4.', '1/2T', '1/2', '1/2.', '1/1'];
 const DIVISION_BEATS = [.125, 1 / 6, .25, .375, 1 / 3, .5, .75, 2 / 3, 1, 1.5, 4 / 3, 2, 3, 4];
+// NOTES envelope in use: ARTICULATION NOTES, or POLY (always notes).
+function notesOn() { return Math.round(bridge.value('articulation')) === 1 || Math.round(bridge.value('mode')) === 1; }
 const SPECS = {
   mix: S('slider', 1, pct, { label: 'MIX' }),
   output: S('slider', 24 / 36, t => sgn(-24 + 36 * t) + ' dB', { label: 'OUTPUT' }),
@@ -565,6 +583,9 @@ const SPECS = {
   compress: S('slider', 0, t => t <= 0 ? 'off' : Math.pow(10, t).toFixed(1) + ':1', { label: 'COMPRESS' }),
   tune: S('slider', 1, pct, { label: 'TUNE' }),
   articulation: S('choice', 0, null, { choices: ['Follow', 'Notes'] }),
+  // 0.4
+  mode: S('choice', 0, null, { choices: ['Mono', 'Poly'] }),
+  poly_sense: S('slider', 10 / 22, t => Math.round(10 + 22 * t) + ' dB', { label: 'DEPTH' }),
   legato: S('toggle', 0, null),
   attack: S('slider', Math.log(10) / Math.log(2000), t => ms(.001 * Math.pow(2000, t)), { label: 'ATTACK' }),
   decay: S('slider', Math.log(80) / Math.log(1000), t => ms(.005 * Math.pow(1000, t)), { label: 'DECAY' }),
@@ -625,7 +646,9 @@ const HELP = {
   filter_key: 'The cutoff follows the synth\'s note: at 100 % it moves with it, from C4.',
   filter_env: 'The playing\'s level moves the cutoff: + louder opens it, − closes it (up to 5 octaves).',
   release: 'How fast the synth falls when the playing stops (time to fall 30 dB).',
-  gate: 'Under this level the synth is silent (room noise, bleed).',
+  gate: 'Under this level the synth is silent (room noise, bleed). In POLY: the quietest note that can start.',
+  mode: 'MONO: one line, follows every bend (voice, flute, violin, a solo). POLY: chords (piano, guitar): each key heard becomes its own note, on its key, with the NOTES envelope.',
+  poly_sense: 'POLY: how far under the loudest note of a chord a note is still heard. Higher: more of the quiet notes; lower: only the main ones (fewer false notes).',
   voiced: 'Mutes the synth on unpitched sounds (consonants, noise); BREATH still passes.',
   sensitivity: 'Pitch detection: higher finds more notes in noisy or breathy playing, lower is stricter.',
   steady: 'Ignores quick round trips: a leap away from where the line has been sits out until it lasts this long. Real leaps arrive this much later; small moves pass at once.',
@@ -1270,7 +1293,7 @@ const tabs = {
     const v = id => bridge.value(id);
     const on = {
       synth: true,
-      notes: Math.round(v('articulation')) === 1 || !!(v('harm1_on') || v('harm2_on') || v('harm3_on')),
+      notes: notesOn() || !!(v('harm1_on') || v('harm2_on') || v('harm3_on')),
       fx: v('delay_mix') > 0 || v('reverb_mix') > 0,
       mod: [1, 2].some(i => Math.round(v(`mod${i}_source`)) > 0 && Math.round(v(`mod${i}_target`)) > 0 && Math.abs(v(`mod${i}_amount`) - .5) > .001),
     };
@@ -1278,12 +1301,30 @@ const tabs = {
   },
 };
 for (const b of tabs.el.children) b.addEventListener('click', () => tabs.show(b.dataset.tab));
-bridge.register('articulation', v => {
-  const notes = Math.round(v) === 1;
+function refreshMode() {
+  const poly = Math.round(bridge.value('mode')) === 1;
+  document.getElementById('stage').classList.toggle('poly', poly);
+  for (const b of document.getElementById('modeSw').children) b.classList.toggle('on', +b.dataset.i === (poly ? 1 : 0));
+  document.getElementById('pitchCode').textContent = poly ? 'KEYS // SNAP' : 'TRACK // SNAP';
+  document.getElementById('dynTitle').textContent = poly ? 'DETECT' : 'DYNAMICS';
+  document.getElementById('dynCode').textContent = poly ? 'CHORDS // NOTES' : 'ENV // GATE';
+  refreshNotes();
+  tabs.lights();
+}
+{
+  const sw = document.getElementById('modeSw');
+  for (const b of sw.children) b.addEventListener('click', () => setOnce('mode', +b.dataset.i));
+  sw.addEventListener('dblclick', () => setOnce('mode', 0));
+  hoverable(sw, 'mode', d => setOnce('mode', d > 0 ? 1 : 0));
+}
+bridge.register('mode', refreshMode);
+bridge.register('articulation', refreshNotes);
+function refreshNotes() {
+  const notes = notesOn(), poly = Math.round(bridge.value('mode')) === 1;
   document.getElementById('adsrCtl').classList.toggle('dim', !notes);
   document.querySelector('[data-toggle="legato"]').classList.toggle('dim', !notes);
-  document.getElementById('notesCode').textContent = notes ? 'NOTES // ATTACKS + PITCH' : 'FOLLOW // THE PLAYING';
-});
+  document.getElementById('notesCode').textContent = poly ? 'POLY // ONE PER KEY' : notes ? 'NOTES // ATTACKS + PITCH' : 'FOLLOW // THE PLAYING';
+}
 bridge.register('delay_sync', v => {
   document.getElementById('delayTime').style.display = v ? 'none' : '';
   document.getElementById('delayDiv').style.display = v ? '' : 'none';
@@ -1316,7 +1357,8 @@ const sim = {
     ['SOUFFLE', "Orgue d'air"], ['CORDES', 'Violon synthétique'], ['CORDES', 'Violoncelle sous-octave'], ['GUITARE', 'Lead synchro'],
     ['GUITARE', 'Pluck numérique'], ['TEXTURE', 'Nuage de grains'], ['TEXTURE', 'Brume'], ['TEXTURE', 'Constellation'], ['TEXTURE', 'Bourdon fixe'],
     ['FX', 'Plaque de Chladni'], ['FX', 'Octave dessous'], ['FX', 'Fold sauvage'], ['NOTES', 'Pluck en notes'], ['HARMONIE', 'Chœur à quatre'],
-    ['ESPACE', 'Écho cosmique']],
+    ['ESPACE', 'Écho cosmique'],
+    ['POLY', 'Piano de verre'], ['POLY', 'Boîte à musique'], ['POLY', 'Coton'], ['POLY', 'Bulles'], ['POLY', 'Kalimba douce'], ['POLY', 'Pad cristal'], ['POLY', 'Keys 80s'], ['POLY', 'Super saw'], ['POLY', 'Orgue rêveur'], ['POLY', 'Chœur glacé'], ['POLY', 'Pluck synthwave'], ['POLY', 'Nappe sombre'], ['POLY', 'Basse profonde'], ['POLY', 'Brouillard'], ['POLY', 'Cloches lointaines'], ['POLY', 'Éclats sombres']],
   start() {
     // The first preset's own description (Presets.h); the others: a reminder that the input is simulated.
     presets.list = this.presetNames.map(([c, n], i) => ({ category: c, name: n, note: i === 0 ? 'Le point de départ : la même note, le même souffle, en synthé.' : 'Browser preview: simulated input.' }));
@@ -1385,7 +1427,7 @@ const sim = {
     document.getElementById('stVoices').textContent = nv;
     // 0.3: the input's peak after INPUT GAIN, the played note and the harmonies, the note's envelope.
     live.inDb = on ? live.level + 6 + (-12 + 36 * bridge.value('input_gain')) : -120;
-    const notesMode = Math.round(bridge.value('articulation')) === 1;
+    const notesMode = notesOn();
     const scale = SCALES[Math.round(bridge.value('quantize'))], key = Math.round(bridge.value('key'));
     const snap = (x, lean) => {
       if (!scale) return x;
@@ -1410,6 +1452,12 @@ const sim = {
     const a = .001 * Math.pow(2000, bridge.value('attack')), d = .005 * Math.pow(1000, bridge.value('decay')), su = bridge.value('sustain');
     live.noteEnv = !notesMode ? 1 : on ? (local < a ? local / a : su + (1 - su) * Math.exp(-(local - a) / (d / 6.9))) : live.noteEnv * .8;
     live.groupGains = live.groupGains.map(x => x * live.noteEnv);
+    live.poly = Math.round(bridge.value('mode')) === 1;
+    if (live.poly) {
+      const third = scale && !scale.includes(((played + 4 - key) % 12 + 12) % 12) ? 3 : 4, chord = [-12, 0, third, 7];
+      live.polyMidi = chord.map(d => played + d).concat([0, 0, 0, 0, 0, 0]);
+      live.polyGain = chord.map((d, i) => (on ? 1 - .12 * i : 0) * live.noteEnv).concat([0, 0, 0, 0, 0, 0]);
+    }
   },
 };
 // The scales of QUANTIZE (Engine::scaleDegrees), for the simulation and the roll's rows.
@@ -1531,8 +1579,11 @@ function drawTable() {
 const roll = { hist: [], lo: 54, hi: 70 };
 const GROUP_COLOURS = () => [css('--mint'), css('--lilac'), css('--peach'), css('--sky')];
 function drawRoll() {
-  const input = live.f0 > 0 && live.conf > .5 ? 69 + 12 * Math.log2(live.f0 / 440) : null;
-  roll.hist.push({ input, groups: (live.groups || []).slice(), gains: (live.groupGains || []).slice() });
+  // POLY: every note on its key (the mono tracker's line means nothing there).
+  const poly = !!live.poly;
+  const input = !poly && live.f0 > 0 && live.conf > .5 ? 69 + 12 * Math.log2(live.f0 / 440) : null;
+  roll.hist.push(poly ? { input, poly, groups: (live.polyMidi || []).slice(), gains: (live.polyGain || []).slice() }
+                      : { input, poly, groups: (live.groups || []).slice(), gains: (live.groupGains || []).slice() });
   if (roll.hist.length > 150) roll.hist.shift();
   const c = document.getElementById('rollCanvas'), { w, h, s } = fitCanvas(c), g = c.getContext('2d');
   g.setTransform(s, 0, 0, s, 0, 0);
@@ -1562,11 +1613,11 @@ function drawRoll() {
   roll.hist.forEach((e, i) => { if (e.input !== null && i % 2 === 0) g.fillRect(x(i) - .75, y(e.input) - .75, 1.5, 1.5); });
   // The synth's voices.
   const colours = GROUP_COLOURS();
-  for (let k = 3; k >= 0; k--) {
-    g.strokeStyle = colours[k]; g.lineWidth = k === 0 ? 3 : 2;
+  for (let k = 9; k >= 0; k--) {
     let open = false;
     roll.hist.forEach((e, i) => {
-      const gain = e.gains[k] || 0, m = e.groups[k];
+      const gain = k > 3 && !e.poly ? 0 : e.gains[k] || 0, m = e.groups[k];
+      g.strokeStyle = e.poly ? colours[0] : colours[k]; g.lineWidth = e.poly ? 2.5 : k === 0 ? 3 : 2;
       if (gain < .02 || !m) { if (open) { g.stroke(); open = false; } return; }
       g.globalAlpha = Math.min(1, .35 + gain);
       if (!open) { g.beginPath(); g.moveTo(x(i), y(m)); open = true; } else g.lineTo(x(i), y(m));
@@ -1583,7 +1634,7 @@ function drawAdsr() {
   const c = document.getElementById('adsrCanvas'), { w, h, s } = fitCanvas(c), g = c.getContext('2d');
   g.setTransform(s, 0, 0, s, 0, 0);
   g.clearRect(0, 0, w, h);
-  const notes = Math.round(bridge.value('articulation')) === 1;
+  const notes = notesOn();
   const a = .001 * Math.pow(2000, bridge.value('attack')), d = .005 * Math.pow(1000, bridge.value('decay')), su = bridge.value('sustain');
   const r = .005 * Math.pow(1000, bridge.value('note_release'));
   const t = x => Math.sqrt(x), total = t(a) + t(d) + .5 + t(r), sx = (w - 24) / total, top = 14, bot = h - 4, yy = v => bot - v * (bot - top);
@@ -1661,7 +1712,7 @@ function drawMod(i) {
   const rate = .02 * Math.pow(1000, bridge.value(id('rate'))), set = 2 * bridge.value(id('amount')) - 1;
   const ghost = Math.abs(set) < .05, amount = ghost ? 1 : set;  // AMOUNT at 0: the shape, faint
   const hist = modHist[i - 1];
-  const value = src === 6 ? (Math.round(bridge.value('articulation')) === 1 ? live.noteEnv ?? 0 : 1)
+  const value = src === 6 ? (notesOn() ? live.noteEnv ?? 0 : 1)
     : src === 7 ? Math.min(1, Math.max(0, ((live.level ?? -120) + 50) / 50)) : src === 8 ? live.bright ?? 0 : 0;
   hist.push(value); if (hist.length > 60) hist.shift();
   document.getElementById(`mod${i}Code`).textContent = src && tgt ? `${MOD_SOURCES[src].toUpperCase()} → ${MOD_TARGETS[tgt].toUpperCase()}` : 'OFF';

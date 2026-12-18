@@ -156,6 +156,19 @@ int main(int argc, char** argv) {
             if (timing) check(r.worstLoad < 1.0, "block " + juce::String(block) + " took " + juce::String(r.worstLoad * 100.0, 0) + " % of its budget");
             std::printf("  block %4d: peak %.3f, CPU %4.1f %%, worst block %5.1f %% of budget\n", block, r.peak, r.load * 100.0, r.worstLoad * 100.0);
         }
+        // POLY (0.4): the chord tracker (two spectra a hop), ten notes of seven voices: the
+        // heaviest POLY preset, each block size.
+        for (int i = 0; i < plugin->getNumPrograms(); ++i)
+            if (plugin->getProgramName(i).endsWith("Super saw")) {
+                plugin->setCurrentProgram(i);
+                for (const int block : {64, 512, 2048}) {
+                    const auto r = runFor(*plugin, 2.0, block, rate, rng, false, false);
+                    check(r.finite && r.peak <= 1.0f, "POLY, block " + juce::String(block));
+                    if (timing) check(r.worstLoad < 1.0, "POLY block " + juce::String(block) + " took " + juce::String(r.worstLoad * 100.0, 0) + " % of its budget");
+                    std::printf("  POLY block %4d: peak %.3f, CPU %4.1f %%, worst block %5.1f %% of budget\n", block, r.peak, r.load * 100.0, r.worstLoad * 100.0);
+                }
+                plugin->setCurrentProgram(0);
+            }
         const auto odd = runFor(*plugin, 5.0, 0, rate, rng, true, true);
         check(odd.finite && odd.peak <= 1.0f, "odd block sizes");
 

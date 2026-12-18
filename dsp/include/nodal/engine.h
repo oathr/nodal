@@ -5,6 +5,7 @@
 #include "analyzer.h"
 #include "filter.h"
 #include "fx.h"
+#include "poly.h"
 #include "wavetable.h"
 
 namespace nodal {
@@ -20,6 +21,9 @@ namespace nodal {
 //    to be known before it sounds (no attack on the previous pitch), then plays its own
 //    ADSR; the note before releases underneath it (two layers). Inside a note the pitch still
 //    follows the playing (bends, vibrato), as a synth driven by MPE would.
+//  - POLY (MONO / POLY): chords. The notes are found on the semitone grid (poly.h); each one
+//    plays its own layer, at its key's pitch (no bend: it cannot drift or jump), with its ADSR
+//    and the level of its own harmonics. In a scale, keys outside it are not played.
 //  - HARMONY: up to three more voices at fixed intervals, snapped to the scale when QUANTIZE
 //    is on (in key, as a harmonizer).
 //  - INPUT gain and COMPRESS shape what the synth hears; TUNE is how hard QUANTIZE pulls.
@@ -114,6 +118,9 @@ struct ModSlot {
 struct Settings {
     float mix = 1.0f, outputGain = 1.0f;
     bool aligned = true;
+    // MONO / POLY
+    bool poly = false;
+    float polyRangeDb = 20.0f;  // POLY: how far under the loudest of an attack a note struck with it is heard
     // INPUT
     float inputGainDb = 0.0f, compress = 1.0f;  // COMPRESS: ratio (1 = off)
     // PITCH
@@ -160,6 +167,8 @@ public:
     static constexpr int kMaxVoices = 8;        // UNISON
     static constexpr int kLayerVoices = 16;     // unison x (1 + harmonies), at most
     static constexpr int kGroups = 4;           // the played note and three harmonies
+    static constexpr int kLayers = 10;          // POLY: notes at once (MONO uses two)
+    static constexpr int kPolyLayerVoices = 6;  // POLY: unison x (1 + harmonies) per note, at most
     static constexpr int kCycle = 1024;
 
     void prepare(float sampleRate) {
@@ -171,6 +180,7 @@ public:
         analyzer_.setThreshold(settings_.threshold);
         analyzer_.setSteady(settings_.steadyS);  // its window is counted in frames: depends on the rate
         hop_ = analyzer_.hop();
+        poly_.prepare(sampleRate, hop_);
         invHop_ = 1.0f / float(hop_);
         cycleFft_.prepare(kCycle);
         bins_.assign(size_t(kCycle / 2 + 1), Complex{});
@@ -196,7 +206,7 @@ public:
             // The flute's jet noise on the harmonics fades out above 5 kHz.
             noiseFluteTop_[size_t(k)] = 1.0f / (1.0f + std::pow(f / 5000.0f, 4.0f));
         }
-        delaySize_ = analyzer_.windowSize() / 2 + 1;
+        delaySize_ = analyzer_.windowSize() + 1;  // POLY's latency is a whole window
         for (auto& d : delay_) d.assign(size_t(delaySize_), 0.0f);
         for (int k = 0; k <= kHarmonics; ++k) log2k_[size_t(k)] = k > 0 ? std::log2(float(k)) : 0.0f;
         attackCoef_ = smoothingCoef(0.001f, sampleRate);
@@ -215,6 +225,8 @@ public:
 
     void reset() {
         analyzer_.reset();
+        poly_.reset();
+        polyWasOn_ = false;
         for (auto& l : layers_) {
             for (auto& v : l.voices) v = Voice{};
             for (auto& v : l.voices) v.reset();
@@ -226,6 +238,8 @@ public:
             l.cap = 1.0e9f;
             l.duck = 1.0f;
             l.damped = false;
+            l.key = -1;
+            l.levelStart = l.levelEnd = 0.0f;
         }
         current_ = 0;
         for (auto& o : noiseOla_) std::fill(o.begin(), o.end(), 0.0f);
@@ -267,6 +281,7 @@ public:
         analyzer_.setSteady(s.steadyS);
         releaseCoef_ = smoothingCoef(std::max(0.005f, s.releaseS), sampleRate_);
         inGain_ = dbToGain(std::clamp(s.inputGainDb, -24.0f, 36.0f));
+        poly_.setThresholds(s.gateDb, s.polyRangeDb);
         for (auto& l : layers_) l.env.set(s.attackS, s.decayS, s.sustain, s.noteReleaseS, sampleRate_);
     }
     // The host's tempo, for DELAY SYNC.
@@ -289,18 +304,29 @@ public:
         return factory.table(settings_.table);
     }
 
-    int latencySamples(bool aligned) const { return aligned ? analyzer_.windowSize() / 2 : 0; }
-    int latencySamples() const { return latencySamples(settings_.aligned); }
+    // ALIGNED: half an analysis window (MONO), a whole one (POLY: a chord's notes are known
+    // about 40 ms after its attack).
+    int latencySamples(bool aligned, bool poly) const { return aligned ? analyzer_.windowSize() / (poly ? 1 : 2) : 0; }
+    int latencySamples() const { return latencySamples(settings_.aligned, settings_.poly); }
 
     void process(float* left, float* right, int numSamples) {
         const Settings& s = settings_;
-        const int delay = s.aligned ? analyzer_.windowSize() / 2 : 0;
-        const bool notes = s.articulation == 1;
+        const int delay = latencySamples();
+        const bool poly = s.poly;
+        const bool notes = s.articulation == 1 && !poly;
+        const int layerCount = poly ? kLayers : 2;
         const bool compress = s.compress > 1.001f;
         const bool fxDelay = s.delayMix > 0.0f || !delayFx_.idle(), fxReverb = s.reverbMix > 0.0f || !reverbFx_.idle();
         for (int n = 0; n < numSamples; ++n) {
             const float inL = left[n], inR = right[n];
-            if (analyzer_.push(0.5f * (inL + inR) * inGain_) || needsFirstHop_) hopUpdate();
+            const float in = 0.5f * (inL + inR) * inGain_;
+            if (poly) {
+                poly_.push(in);
+                // The chord tracker runs half a hop before the synth reads it: the two never
+                // share a block (96 kHz, 64 samples: 125 % of the budget together).
+                if (hopPos_ == hop_ / 2 && !frozen_) poly_.analyse();
+            }
+            if (analyzer_.push(in) || needsFirstHop_) hopUpdate();
 
             // The present: the input, delayed in ALIGNED mode so it meets its own analysis.
             delay_[0][size_t(delayWrite_)] = inL;
@@ -346,11 +372,21 @@ public:
             levelNow_ = level;
 
             float synthL = 0.0f, synthR = 0.0f;
-            for (int li = 0; li < 2; ++li) {
+            for (int li = 0; li < layerCount; ++li) {
                 Layer& layer = layers_[size_t(li)];
                 if (!layer.live) continue;
                 float amp = level;
-                if (notes) {
+                if (poly) {
+                    // POLY: the note's ADSR times its own level (DYNAMICS) or its attack's.
+                    const float e = layer.env.next();
+                    if (!layer.env.active()) {
+                        layer.live = false;
+                        continue;
+                    }
+                    float own = layer.levelStart + (layer.levelEnd - layer.levelStart) * w;
+                    if (compress && own > 1.0e-7f) own = dbToGain(compressDb(gainToDb(own)));
+                    amp = e * (s.dynamics * own + (1.0f - s.dynamics) * layer.velocity);
+                } else if (notes) {
                     // An attack whose pitch is not known yet: the note sounding now does not take
                     // its loudness (it would play the new attack on its own, wrong, pitch).
                     // A re-attack damps the note it interrupts (a string plucked again), which never
@@ -469,6 +505,8 @@ public:
         std::atomic<float> bpm{120};               // the host's tempo (DELAY SYNC)
         std::array<std::atomic<float>, kMaxVoices> midi{}, position{}, lag{}, gain{};
         std::array<std::atomic<float>, kGroups> groupMidi{}, groupGain{};  // the played note, then each harmony
+        std::array<std::atomic<float>, kLayers> polyMidi{}, polyGain{};    // POLY: each note (0 = none)
+        std::atomic<int> poly{0};
         std::array<std::atomic<float>, 8> harmonics{};
         std::array<std::atomic<float>, kEnvPoints> env{};
     };
@@ -509,6 +547,8 @@ private:
         float cap = 1.0e9f, duck = 1.0f;  // interrupted by an attack: its level held, then faded
         bool damped = false;
         int age = 0, count = 0, unison = 1;
+        int key = -1;                         // POLY: its key (MIDI), -1 in MONO
+        float levelStart = 0.0f, levelEnd = 0.0f;  // POLY: its own level, ramped over the hop
     };
 
     struct Svf {  // TPT state-variable low-pass
@@ -676,6 +716,76 @@ private:
         }
     }
 
+    // POLY, once per hop: the tracker's keys become notes. A key struck: a note on a free layer
+    // (or the same key struck again: its envelope starts again from where it is; no layer
+    // free: the quietest releasing one, else the quietest one). A key gone: its note releases.
+    void polyLogic() {
+        const Settings& s = settings_;
+        const bool scale = s.quantize > 1;  // a scale (not Off, not Chromatic): keys outside it are not played
+        for (int li = 0; li < kLayers; ++li) {
+            Layer& l = layers_[size_t(li)];
+            l.levelStart = l.levelEnd;
+            if (!l.live) continue;
+            const auto& k = poly_.key(l.key);
+            if (l.on && !k.on) {
+                l.on = false;
+                l.env.release();
+            }
+            if (l.on) {
+                l.levelEnd = k.level;
+                if (++l.age < 12) l.velocity = std::max(l.velocity, k.level);  // the attack's peak (60 ms)
+            }
+        }
+        for (int m = PolyTracker::kLow; m <= PolyTracker::kHigh; ++m) {
+            const auto& k = poly_.key(m);
+            if (!k.attack || (scale && !inScale(s.quantize, m, s.key))) continue;
+            int slot = -1;
+            for (int li = 0; li < kLayers; ++li)
+                if (layers_[size_t(li)].live && layers_[size_t(li)].key == m) slot = li;
+            const bool again = slot >= 0;
+            if (!again) {
+                float quietest = 1.0e9f;
+                for (int li = 0; li < kLayers && slot < 0; ++li)
+                    if (!layers_[size_t(li)].live) slot = li;
+                for (int pass = 0; pass < 2 && slot < 0; ++pass)
+                    for (int li = 0; li < kLayers; ++li) {
+                        const Layer& l = layers_[size_t(li)];
+                        if (pass == 0 && l.on) continue;  // first the releasing ones
+                        const float loud = l.env.value * std::max(l.levelEnd, l.velocity);
+                        if (loud < quietest) quietest = loud, slot = li;
+                    }
+                if (slot < 0) continue;
+            }
+            Layer& l = layers_[size_t(slot)];
+            if (!again) {
+                for (int v = 0; v < kLayerVoices; ++v) {
+                    Voice& vo = l.voices[size_t(v)];
+                    vo.started = false;
+                    vo.quantised = -1000;
+                    vo.phase = rng_.uniform();  // free-running oscillators: no two notes start alike
+                }
+                l.env.value = 0.0f;
+                l.levelStart = 0.0f;
+            }
+            l.env.start();
+            l.on = l.live = true;
+            l.glide = false;
+            l.key = m;
+            l.noteMidi = float(m);
+            l.velocity = k.level;
+            l.levelEnd = k.level;
+            l.age = 0;
+            readout_.notes.store(readout_.notes.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+        }
+        // The lowest note sounding leads (SUB, the filter's KEY, the breath, the readout).
+        int lowest = -1;
+        for (int li = 0; li < kLayers; ++li) {
+            const Layer& l = layers_[size_t(li)];
+            if (l.live && (lowest < 0 || l.noteMidi < layers_[size_t(lowest)].noteMidi)) lowest = li;
+        }
+        if (lowest >= 0) current_ = lowest;
+    }
+
     void hopUpdate() {
         const Settings& s = settings_;
         const bool first = needsFirstHop_;
@@ -687,7 +797,8 @@ private:
         frozen_ = s.freeze;
         const Frame& lead = frozen_ ? frozenFrame_ : newest;
         gateLin_ = dbToGain(s.gateDb);
-        const bool notes = s.articulation == 1;
+        const bool poly = s.poly;
+        const bool notes = s.articulation == 1 && !poly;
 
         // An attack heard: the pitch's median starts again (a real leap is followed at once).
         if (onset_ && !onsetSeen_ && restartOnOnset_) analyzer_.restartSteady();
@@ -712,7 +823,7 @@ private:
                 case ModSource::Saw: v = 2.0f * ph - 1.0f; break;
                 case ModSource::Square: v = ph < 0.5f ? 1.0f : -1.0f; break;
                 case ModSource::Random: v = lfoHold_[size_t(m)]; break;
-                case ModSource::NoteEnv: v = notes ? layers_[size_t(current_)].env.value : 1.0f; break;
+                case ModSource::NoteEnv: v = notes || poly ? layers_[size_t(current_)].env.value : 1.0f; break;
                 case ModSource::Level: v = std::clamp((gainToDb(std::max(levelNow_, 1.0e-6f)) + 50.0f) / 50.0f, 0.0f, 1.0f); break;
                 case ModSource::Brightness: v = lead.brightness; break;
             }
@@ -741,7 +852,7 @@ private:
         gateEnd_ = g * g;
         const float periodic = std::clamp((lead.confidence - 0.55f) / 0.35f, 0.0f, 1.0f);
         voicedStart_ = voicedEnd_;
-        voicedEnd_ = notes ? 1.0f : 1.0f - s.voiced * (1.0f - periodic);  // NOTES: unpitched sounds end the note instead
+        voicedEnd_ = notes || poly ? 1.0f : 1.0f - s.voiced * (1.0f - periodic);  // NOTES: unpitched sounds end the note instead
         breathStart_ = breathEnd_;
         // A flute breathes under every note; a voice mostly between them.
         const float steady = s.breathMode == int(BreathMode::Flute) ? 0.75f : s.breathMode == int(BreathMode::Air) ? 0.5f : 0.35f;
@@ -764,7 +875,15 @@ private:
 
         // The level this hop (for the notes' velocity and their end).
         const float hopLevel = levelNow_;
-        if (notes) {
+        if (poly != polyWasOn_) {  // MONO <-> POLY: the layers start again
+            for (auto& l : layers_) l.live = l.on = false, l.key = -1;
+            current_ = 0;
+            polyWasOn_ = poly;
+        }
+        if (poly) {
+            if (!frozen_) polyLogic();
+            onset_ = false;
+        } else if (notes) {
             noteLogic(lead, hopLevel);
         } else {
             // FOLLOW: one line, always there.
@@ -785,7 +904,7 @@ private:
         std::array<int, kGroups> groupOf{0, 0, 0, 0};  // group slot -> harmony index + 1 (0 = the played note)
         for (int h = 0; h < 3; ++h)
             if (s.harmony[size_t(h)].on) groupOf[size_t(groups++)] = h + 1;
-        const int unison = std::clamp(std::min(s.voices, kLayerVoices / groups), 1, kMaxVoices);
+        const int unison = std::clamp(std::min(s.voices, (poly ? kPolyLayerVoices : kLayerVoices) / groups), 1, kMaxVoices);
         float norm = 1.0f;
         for (int gi = 1; gi < groups; ++gi) norm += s.harmony[size_t(groupOf[size_t(gi)] - 1)].level * s.harmony[size_t(groupOf[size_t(gi)] - 1)].level;
         voiceNorm_ = 1.0f / std::sqrt(float(unison) * norm);
@@ -796,7 +915,8 @@ private:
         const Wavetable& t = table();
         const float detune = std::max(0.0f, s.detuneCents + modDetune_);
 
-        for (int li = 0; li < 2; ++li) {
+        const float polyDetune = (1.0f - std::clamp(s.tune, 0.0f, 1.0f)) * poly_.tuningCents() * 0.01f;  // TUNE < 1: the instrument's own tuning
+        for (int li = 0; li < (poly ? kLayers : 2); ++li) {
             Layer& layer = layers_[size_t(li)];
             if (!layer.live) continue;
             const int count = groups * unison;
@@ -832,10 +952,18 @@ private:
 
                 // Pitch: tracked (or fixed), transposed (+ the harmony's interval), folded into
                 // RANGE, pulled towards the scale by TUNE, glided, modulated, detuned.
-                float raw = s.fixedPitch ? s.fixedNote : frame.midi + s.transpose;
+                float raw = poly ? layer.noteMidi + polyDetune + s.transpose : s.fixedPitch ? s.fixedNote : frame.midi + s.transpose;
                 if (h >= 0) raw += s.harmony[size_t(h)].semitones;
                 float target = raw;
-                if (!s.fixedPitch) {
+                if (poly) {
+                    // A key is a key: folded into RANGE; only a harmony is snapped to the scale.
+                    const float folded = fold(vo, raw);
+                    target = folded;
+                    if (h >= 0 && s.quantize > 0) {
+                        const float snapped = quantise(vo, folded - 0.15f * std::copysign(1.0f, s.harmony[size_t(h)].semitones));
+                        target = folded + std::clamp(s.tune, 0.0f, 1.0f) * (snapped - folded);
+                    }
+                } else if (!s.fixedPitch) {
                     const float folded = fold(vo, raw);
                     // A harmony out of the scale goes to the nearer degree; between two, towards the
                     // played note (a third is major or minor, as the key says).
@@ -884,7 +1012,15 @@ private:
         readout_.brightness.store(newest.brightness, std::memory_order_relaxed);
         readout_.outLevel.store(outLevel_, std::memory_order_relaxed);
         readout_.voices.store(shown.live ? std::min(shown.count, kMaxVoices) : 0, std::memory_order_relaxed);
-        readout_.noteEnv.store(notes ? shown.env.value : 1.0f, std::memory_order_relaxed);
+        readout_.noteEnv.store(notes || poly ? shown.env.value : 1.0f, std::memory_order_relaxed);
+        // POLY: every note sounding (the pitch roll draws them all).
+        for (int li = 0; li < kLayers; ++li) {
+            const Layer& l = layers_[size_t(li)];
+            const bool sounding = poly && l.live && l.count > 0;
+            readout_.polyMidi[size_t(li)].store(sounding ? l.voices[0].midi : 0.0f, std::memory_order_relaxed);
+            readout_.polyGain[size_t(li)].store(sounding ? l.env.value * std::min(1.0f, l.levelEnd / std::max(1.0e-6f, l.velocity)) : 0.0f, std::memory_order_relaxed);
+        }
+        readout_.poly.store(poly ? 1 : 0, std::memory_order_relaxed);
         for (int v = 0; v < kMaxVoices; ++v) {
             const Voice& vo = shown.voices[size_t(v)];
             readout_.midi[size_t(v)].store(vo.midi, std::memory_order_relaxed);
@@ -896,7 +1032,7 @@ private:
             const bool on = gi < groups && shown.live;
             readout_.groupMidi[size_t(gi)].store(on ? shown.voices[size_t(gi * unison)].midi : 0.0f, std::memory_order_relaxed);
             const float gain = gi == 0 ? 1.0f : (gi < groups ? s.harmony[size_t(groupOf[size_t(gi)] - 1)].level : 0.0f);
-            readout_.groupGain[size_t(gi)].store(on ? gain * (notes ? shown.env.value : 1.0f) : 0.0f, std::memory_order_relaxed);
+            readout_.groupGain[size_t(gi)].store(on ? gain * (notes || poly ? shown.env.value : 1.0f) : 0.0f, std::memory_order_relaxed);
         }
         for (int i = 0; i < kEnvPoints; ++i) readout_.env[size_t(i)].store(lead.env[size_t(i)], std::memory_order_relaxed);
     }
@@ -1025,7 +1161,9 @@ private:
     int hop_ = 256, hopPos_ = 0;
     bool needsFirstHop_ = true, frozen_ = false;
     Frame frozenFrame_;
-    std::array<Layer, 2> layers_{};
+    std::vector<Layer> layers_ = std::vector<Layer>(size_t(kLayers));  // on the heap: 1.3 MB of cycles
+    PolyTracker poly_;
+    bool polyWasOn_ = false;
     int current_ = 0;  // the layer playing the newest note (FOLLOW: 0)
     Built lastBuilt_;
     RealFft cycleFft_, noiseFft_;

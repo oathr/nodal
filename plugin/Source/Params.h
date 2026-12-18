@@ -64,7 +64,9 @@ inline float reverbDecay(float t) { return 0.3f * std::pow(200.0f / 3.0f, t); } 
 inline float releaseS(float t) { return 0.05f * std::pow(80.0f, t); }
 inline float gateDb(float t) { return -90.0f + 70.0f * t; }                    // -90 .. -20 dB
 inline float threshold(float t) { return 0.05f + 0.3f * t; }                   // YIN threshold
-inline float steadyS(float t) { return 0.12f * t; }                             // 0 (off) .. 120 ms
+inline float steadyS(float t) { return 0.12f * t; }
+inline float polyRangeDb(float t) { return 10.0f + 22.0f * t; }                    // POLY sensitivity: 10 .. 32 dB
+inline float tPolyRange(float db) { return (db - 10.0f) / 22.0f; }                             // 0 (off) .. 120 ms
 inline float subGain(float t) { return t <= 0.0f ? 0.0f : std::pow(10.0f, (-36.0f + 36.0f * t) / 20.0f); }
 inline float toneHz(float t) { return t >= 1.0f ? 0.0f : 200.0f * std::pow(100.0f, t); }  // 200 Hz .. 20 kHz, top = off
 // Inverse maps, for the presets.
@@ -100,6 +102,7 @@ inline const std::vector<std::string> kKeys = {"C", "C#", "D", "D#", "E", "F", "
 inline const std::vector<std::string> kVoices = {"1", "2", "3", "4", "5", "6", "7", "8"};
 inline const std::vector<std::string> kLatency = {"Aligned", "Live"};
 inline const std::vector<std::string> kArticulations = {"Follow", "Notes"};
+inline const std::vector<std::string> kModes = {"Mono", "Poly"};
 inline const std::vector<std::string> kModSources = {"Off", "Sine", "Triangle", "Saw", "Square", "Random", "Note Env", "Level", "Brightness"};
 inline const std::vector<std::string> kModTargets = {"None", "Pitch", "Position", "Cutoff", "Resonance", "Formant", "Level", "Drive", "Breath", "Detune"};
 inline const std::vector<std::string> kDivisions = {"1/32", "1/16T", "1/16", "1/16.", "1/8T", "1/8", "1/8.", "1/4T", "1/4", "1/4.", "1/2T", "1/2", "1/2.", "1/1"};
@@ -138,6 +141,9 @@ inline const std::vector<Spec>& all() {
         {"fixed_note", "Fixed Note", Kind::Float, tNote(48.0f), {}, [](float t) { return noteName(fixedNote(t)); }},
         {"range_low", "Range Low", Kind::Float, 0.0f, {}, [](float t) { return t <= 0.0f ? std::string("off") : noteName(rangeNote(t)); }},
         {"range_high", "Range High", Kind::Float, 1.0f, {}, [](float t) { return t >= 1.0f ? std::string("off") : noteName(rangeNote(t)); }},
+        // MONO / POLY (changes the latency: not automatable), POLY's sensitivity
+        {"mode", "Mode", Kind::Choice, 0.0f, kModes},
+        {"poly_sense", "Poly Sensitivity", Kind::Float, tPolyRange(20.0f), {}, [](float t) { return fmt("%.0f dB", polyRangeDb(t)); }},
         // NOTES: articulation, the notes' envelope, legato
         {"articulation", "Articulation", Kind::Choice, 0.0f, kArticulations},
         {"legato", "Legato", Kind::Bool, 0.0f},
@@ -238,13 +244,13 @@ inline Settings toSettings(const float* v) {
                                       "harm3_semi", "harm3_level", "harm3_pan", "mod1_source", "mod1_target", "mod1_rate", "mod1_amount",
                                       "mod2_source", "mod2_target", "mod2_rate", "mod2_amount", "delay_mix", "delay_time", "delay_sync",
                                       "delay_div", "delay_feedback", "delay_tone", "delay_pingpong", "reverb_mix", "reverb_size",
-                                      "reverb_decay", "reverb_damp", "reverb_pre"};
+                                      "reverb_decay", "reverb_damp", "reverb_pre", "mode", "poly_sense"};
     enum { Mix, Output, Latency, PitchMode, Transpose, Fine, Glide, Quantize, Key, FixedNote, Table, Position, Track, Formant, FormantShift,
            Voices, Detune, Spread, Width, Freeze, Release, Gate, Voiced, Sensitivity, Sub, Breath, Tone, Drive, BreathMode, RangeLow, RangeHigh,
            Steady, FilterType, FilterMode, FilterCutoff, FilterRes, FilterDrive, FilterKey, FilterEnv, InputGain, Compress, Tune,
            Articulation, Legato, Attack, Decay, Sustain, NoteRelease, Dynamics, Harm1, Harm2 = Harm1 + 4, Harm3 = Harm2 + 4,
            Mod1 = Harm3 + 4, Mod2 = Mod1 + 4, DelayMix = Mod2 + 4, DelayTime, DelaySync, DelayDiv, DelayFeedback, DelayTone,
-           DelayPingPong, ReverbMix, ReverbSize, ReverbDecay, ReverbDamp, ReverbPre, Count };
+           DelayPingPong, ReverbMix, ReverbSize, ReverbDecay, ReverbDamp, ReverbPre, Mode, PolySense, Count };
     static_assert(Count == sizeof(ids) / sizeof(ids[0]));
     static const auto at = [] {
         std::vector<int> map;
@@ -330,6 +336,8 @@ inline Settings toSettings(const float* v) {
     s.reverbDecayS = reverbDecay(f(ReverbDecay));
     s.reverbDamp = f(ReverbDamp);
     s.reverbPreS = 0.2f * f(ReverbPre);
+    s.poly = c(Mode) == 1;
+    s.polyRangeDb = polyRangeDb(f(PolySense));
     return s;
 }
 

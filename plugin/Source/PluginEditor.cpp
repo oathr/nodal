@@ -333,6 +333,15 @@ void NodalEditor::timerCallback() {
     live->setProperty("groups", groups);
     live->setProperty("groupGains", groupGains);
     live->setProperty("noteEnv", r.noteEnv.load());
+    // 0.4: POLY, each note sounding (its key and its level) for the pitch roll.
+    live->setProperty("poly", r.poly.load() != 0);
+    juce::Array<juce::var> polyMidi, polyGain;
+    for (int k = 0; k < nodal::Engine::kLayers; ++k) {
+        polyMidi.add(r.polyMidi[size_t(k)].load());
+        polyGain.add(r.polyGain[size_t(k)].load());
+    }
+    live->setProperty("polyMidi", polyMidi);
+    live->setProperty("polyGain", polyGain);
     live->setProperty("notes", r.notes.load());
     live->setProperty("bpm", r.bpm.load());
     if (++ticks_ % 2 == 0) {
