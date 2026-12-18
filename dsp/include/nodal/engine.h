@@ -212,7 +212,8 @@ public:
             // The flute's jet noise on the harmonics fades out above 5 kHz.
             noiseFluteTop_[size_t(k)] = 1.0f / (1.0f + std::pow(f / 5000.0f, 4.0f));
         }
-        delaySize_ = analyzer_.windowSize() + 1;  // POLY's latency is a whole window
+        // The longest latency either mode reports (MONO: half a window; POLY: 45 ms), and one sample.
+        delaySize_ = std::max(latencySamples(true, false), latencySamples(true, true)) + 1;
         for (auto& d : delay_) d.assign(size_t(delaySize_), 0.0f);
         for (int k = 0; k <= kHarmonics; ++k) log2k_[size_t(k)] = k > 0 ? std::log2(float(k)) : 0.0f;
         attackCoef_ = smoothingCoef(0.001f, sampleRate);
