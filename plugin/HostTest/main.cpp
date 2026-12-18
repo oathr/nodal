@@ -121,6 +121,7 @@ int compat(const char* oldPath, const char* newPath) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);  // every line out at once: a crash in CI still shows how far it got
     juce::ScopedJuceInitialiser_GUI juce;
     if (argc >= 4 && juce::String(argv[1]) == "--compat") return compat(argv[2], argv[3]);
     if (argc < 2) {
