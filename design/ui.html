@@ -585,7 +585,7 @@ const SPECS = {
   articulation: S('choice', 0, null, { choices: ['Follow', 'Notes'] }),
   // 0.4
   mode: S('choice', 0, null, { choices: ['Mono', 'Poly'] }),
-  poly_sense: S('slider', 10 / 22, t => Math.round(10 + 22 * t) + ' dB', { label: 'DEPTH' }),
+  poly_sense: S('slider', .5, pct, { label: 'SENSITIVITY' }),
   legato: S('toggle', 0, null),
   attack: S('slider', Math.log(10) / Math.log(2000), t => ms(.001 * Math.pow(2000, t)), { label: 'ATTACK' }),
   decay: S('slider', Math.log(80) / Math.log(1000), t => ms(.005 * Math.pow(1000, t)), { label: 'DECAY' }),
@@ -648,7 +648,7 @@ const HELP = {
   release: 'How fast the synth falls when the playing stops (time to fall 30 dB).',
   gate: 'Under this level the synth is silent (room noise, bleed). In POLY: the quietest note that can start.',
   mode: 'MONO: one line, follows every bend (voice, flute, violin, a solo). POLY: chords (piano, guitar): each key heard becomes its own note, on its key, with the NOTES envelope.',
-  poly_sense: 'POLY: how far under the loudest note of a chord a note is still heard. Higher: more of the quiet notes; lower: only the main ones (fewer false notes).',
+  poly_sense: 'POLY: how readily a key counts as played. 50 %: as the note network was calibrated. Higher: more of the quiet notes; lower: only the clear ones (fewer false notes).',
   voiced: 'Mutes the synth on unpitched sounds (consonants, noise); BREATH still passes.',
   sensitivity: 'Pitch detection: higher finds more notes in noisy or breathy playing, lower is stricter.',
   steady: 'Ignores quick round trips: a leap away from where the line has been sits out until it lasts this long. Real leaps arrive this much later; small moves pass at once.',

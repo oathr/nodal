@@ -3,6 +3,8 @@
 #include "PluginEditor.h"
 #include "Presets.h"
 
+#include <BinaryData.h>
+
 namespace {
 
 // The DAW's view: each section's controls in a group, every value as text with its unit,
@@ -106,6 +108,13 @@ NodalProcessor::NodalProcessor()
     values_.resize(raw_.size());
     nodal::params::toSettings(values_.data());  // builds its index map here, not on the audio thread
     nodal::FactoryTables::get();                // ~30 ms once per process, never on the audio thread
+    // POLY's note network (JIT-MPE weights, embedded): loaded here, never on the audio thread.
+    for (int i = 0; i < BinaryData::namedResourceListSize; ++i)
+        if (juce::String(BinaryData::originalFilenames[i]) == "S-s1.safetensors") {
+            int size = 0;
+            if (const char* data = BinaryData::getNamedResource(BinaryData::namedResourceList[i], size))
+                engine.loadPolyModel(data, size_t(size));
+        }
     formats_.registerBasicFormats();
     folder_ = juce::File(juce::PropertiesFile(globalSettings()).getValue("tableFolder"));
     applyPreset(0);

@@ -120,7 +120,7 @@ struct Settings {
     bool aligned = true;
     // MONO / POLY
     bool poly = false;
-    float polyRangeDb = 20.0f;  // POLY: how far under the loudest of an attack a note struck with it is heard
+    float polySense = 0.5f;     // POLY: the network's presence threshold (0.5 = as calibrated; higher hears more)
     // INPUT
     float inputGainDb = 0.0f, compress = 1.0f;  // COMPRESS: ratio (1 = off)
     // PITCH
@@ -281,7 +281,7 @@ public:
         analyzer_.setSteady(s.steadyS);
         releaseCoef_ = smoothingCoef(std::max(0.005f, s.releaseS), sampleRate_);
         inGain_ = dbToGain(std::clamp(s.inputGainDb, -24.0f, 36.0f));
-        poly_.setThresholds(s.gateDb, s.polyRangeDb);
+        poly_.setThresholds(s.gateDb, s.polySense);
         for (auto& l : layers_) l.env.set(s.attackS, s.decayS, s.sustain, s.noteReleaseS, sampleRate_);
     }
     // The host's tempo, for DELAY SYNC.
@@ -306,7 +306,11 @@ public:
 
     // ALIGNED: half an analysis window (MONO), a whole one (POLY: a chord's notes are known
     // about 40 ms after its attack).
-    int latencySamples(bool aligned, bool poly) const { return aligned ? analyzer_.windowSize() / (poly ? 1 : 2) : 0; }
+    // ALIGNED: MONO, half the analysis window; POLY, the note network's average delay from an attack to its
+    // note (45 ms, measured on piano chords: a 20 ms frame, the windows' rise, the computation spread over 6.5 ms).
+    int latencySamples(bool aligned, bool poly) const { return !aligned ? 0 : poly ? int(std::lround(0.045 * sampleRate_)) : analyzer_.windowSize() / 2; }
+    // POLY's note network (resources/jitmpe/S-s1.safetensors). Without it POLY is silent.
+    bool loadPolyModel(const void* data, size_t size) { return poly_.loadModel(data, size); }
     int latencySamples() const { return latencySamples(settings_.aligned, settings_.poly); }
 
     void process(float* left, float* right, int numSamples) {

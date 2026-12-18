@@ -31,6 +31,7 @@ juce_add_binary_data(NodalUI SOURCES
   ${PROJECT_SOURCE_DIR}/design/fonts/IBMPlexMono-400.woff2
   ${PROJECT_SOURCE_DIR}/design/fonts/IBMPlexMono-500.woff2
   ${PROJECT_SOURCE_DIR}/design/fonts/IBMPlexMono-600.woff2
+  ${PROJECT_SOURCE_DIR}/resources/jitmpe/S-s1.safetensors
   ${juce_SOURCE_DIR}/modules/juce_gui_extra/native/javascript/index.js
   ${juce_SOURCE_DIR}/modules/juce_gui_extra/native/javascript/check_native_interop.js)
 

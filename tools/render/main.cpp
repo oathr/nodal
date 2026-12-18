@@ -12,6 +12,9 @@
 #include "../../plugin/Source/Presets.h"
 #include "wav.h"
 #include "../../dsp/include/nodal/poly.h"
+#include "../../dsp/include/nodal/mpe.h"
+#include <fstream>
+#include <memory>
 
 using namespace nodal;
 
@@ -722,6 +725,40 @@ PolyScore scorePoly(const std::vector<TruthNote>& truth, const std::vector<std::
     }
     return s;
 }
+// JIT-MPE on a file: one line per 20 ms frame, the time the frame describes (its end minus the head's
+// delay) and its sounding keys: "t m1 m2 ...". Weights: resources/jitmpe/S-s1.safetensors (or NODAL_MPE).
+int multiPitch(const std::string& inPath, const std::string& outPath, int head) {
+    Stereo audio;
+    std::string error;
+    if (!readWav(inPath, audio, error)) return std::printf("%s\n", error.c_str()), 1;
+    const char* wpath = std::getenv("NODAL_MPE") ? std::getenv("NODAL_MPE") : "D:/MUSIC/OtherVST/Oathr/nodal/resources/jitmpe/S-s1.safetensors";
+    std::ifstream f(wpath, std::ios::binary);
+    const std::vector<char> blob((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    auto mp = std::make_unique<MultiPitch>();
+    if (!mp->load(blob.data(), blob.size())) return std::printf("cannot load %s\n", wpath), 1;
+    mp->prepare(audio.sampleRate);
+    FILE* out = std::fopen(outPath.c_str(), "w");
+    const auto t0 = std::chrono::steady_clock::now();
+    for (size_t i = 0; i < audio.size(); ++i) {
+        if (!mp->push(0.5f * (audio.left[i] + audio.right[i]))) continue;
+        const double t = (double(i + 1) - double(mp->headDelaySamples(head) + mp->computeDelaySamples())) / audio.sampleRate;
+        if (std::getenv("NODAL_MPE_DUMP")) {  // t, then per key: presence logit, onset logit (20 ms), level dB
+            std::fprintf(out, "%.3f", t);
+            for (int p = 0; p < MultiPitch::kNotes; ++p) std::fprintf(out, " %.2f %.2f %.1f", mp->logit(p, head), mp->onsetLogit(p, 0), mp->levelDb(p));
+            std::fprintf(out, "\n");
+            continue;
+        }
+        std::fprintf(out, "%.3f", t);
+        for (int p = 0; p < MultiPitch::kNotes; ++p)
+            if (mp->active(p, head)) std::fprintf(out, " %d", p + MultiPitch::kLowMidi);
+        std::fprintf(out, "\n");
+    }
+    std::fclose(out);
+    const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    std::printf("%ld frames, %.3f ms a frame, %.2f %% of real time\n", mp->frames(), 1000.0 * secs / double(mp->frames()), 100.0 * secs / (double(audio.size()) / audio.sampleRate));
+    return 0;
+}
+
 int polyTrack(const std::string& inPath, const std::string& truthPath, bool verbose) {
     Stereo audio;
     std::string error;
@@ -730,7 +767,7 @@ int polyTrack(const std::string& inPath, const std::string& truthPath, bool verb
     PolyTracker pt;
     const int hop = audio.sampleRate <= 50000.0f ? 256 : 512;
     pt.prepare(audio.sampleRate, hop);
-    pt.setThresholds(std::getenv("P_FLOOR") ? float(std::atof(std::getenv("P_FLOOR"))) : -60.0f, std::getenv("P_RANGE") ? float(std::atof(std::getenv("P_RANGE"))) : 20.0f);
+    pt.setThresholds(std::getenv("P_FLOOR") ? float(std::atof(std::getenv("P_FLOOR"))) : -60.0f, std::getenv("P_SENSE") ? float(std::atof(std::getenv("P_SENSE"))) : 0.5f);
     std::vector<std::pair<float, int>> attacks;
     std::vector<std::pair<float, std::vector<int>>> frames;
     const auto t0 = std::chrono::steady_clock::now();
@@ -762,9 +799,9 @@ int polyTrack(const std::string& inPath, const std::string& truthPath, bool verb
     }
     const PolyScore s = scorePoly(truth, attacks, frames, verbose);
     std::printf("POLY %s: %d/%d notes found, latency avg %.1f ms worst %.1f ms, %d ghost notes (%d off the chord), %d re-attacks inside notes, "
-                "wrong-key frames %.1f %%, missing frames %.1f %%, tuning %.1f c, B %.5f, CPU %.2f %%\n     pitch classes: wrong %.1f %% of frames, missing %.1f %%\n",
+                "wrong-key frames %.1f %%, missing frames %.1f %%, CPU %.2f %%\n     pitch classes: wrong %.1f %% of frames, missing %.1f %%\n",
                 inPath.c_str(), s.found, s.notes, 1000 * s.latency, 1000 * s.worst, s.ghosts, s.wrongClass, s.extraAttacks,
-                100 * s.fpFrames / std::max(1.0, s.frames), 100 * s.missFrames / std::max(1.0, s.activeFrames), pt.tuningCents(), pt.inharmonicity(),
+                100 * s.fpFrames / std::max(1.0, s.frames), 100 * s.missFrames / std::max(1.0, s.activeFrames),
                 100 * secs / (double(audio.size()) / audio.sampleRate), 100 * s.pcWrong / std::max(1.0, s.frames), 100 * s.pcMiss / std::max(1.0, s.pcWant));
     return 0;
 }
@@ -790,6 +827,14 @@ int renderFile(const std::string& inPath, const std::string& outPath, const Setu
 }  // namespace
 
 int main(int argc, char** argv) {
+    // POLY's note network, for every engine made below.
+    static std::vector<char> model;
+    {
+        const char* wpath = std::getenv("NODAL_MPE") ? std::getenv("NODAL_MPE") : "D:/MUSIC/OtherVST/Oathr/nodal/resources/jitmpe/S-s1.safetensors";
+        std::ifstream f(wpath, std::ios::binary);
+        model.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+        PolyTracker::setDefaultModel(model.data(), model.size());
+    }
     if (argc >= 2 && !std::strcmp(argv[1], "--analyse")) {
         const auto t0 = std::chrono::steady_clock::now();
         FactoryTables::get();
@@ -859,6 +904,7 @@ int main(int argc, char** argv) {
         }
         return 0;
     }
+    if (argc >= 4 && !std::strcmp(argv[1], "--mpe")) return multiPitch(argv[2], argv[3], argc >= 5 ? std::atoi(argv[4]) : 0);
     if (argc >= 4 && !std::strcmp(argv[1], "--polytrack")) return polyTrack(argv[2], argv[3], argc >= 5);
     if (argc >= 3 && !std::strcmp(argv[1], "--source")) {  // the voice-like test phrase, as a file
         Stereo s = voiceLike(48000.0f, {57, 60, 64, 62, 67, 64, 60, 0, 52, 55, 59, 57}, 0.9f, -14.0f);

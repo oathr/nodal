@@ -65,8 +65,6 @@ inline float releaseS(float t) { return 0.05f * std::pow(80.0f, t); }
 inline float gateDb(float t) { return -90.0f + 70.0f * t; }                    // -90 .. -20 dB
 inline float threshold(float t) { return 0.05f + 0.3f * t; }                   // YIN threshold
 inline float steadyS(float t) { return 0.12f * t; }
-inline float polyRangeDb(float t) { return 10.0f + 22.0f * t; }                    // POLY sensitivity: 10 .. 32 dB
-inline float tPolyRange(float db) { return (db - 10.0f) / 22.0f; }                             // 0 (off) .. 120 ms
 inline float subGain(float t) { return t <= 0.0f ? 0.0f : std::pow(10.0f, (-36.0f + 36.0f * t) / 20.0f); }
 inline float toneHz(float t) { return t >= 1.0f ? 0.0f : 200.0f * std::pow(100.0f, t); }  // 200 Hz .. 20 kHz, top = off
 // Inverse maps, for the presets.
@@ -143,7 +141,7 @@ inline const std::vector<Spec>& all() {
         {"range_high", "Range High", Kind::Float, 1.0f, {}, [](float t) { return t >= 1.0f ? std::string("off") : noteName(rangeNote(t)); }},
         // MONO / POLY (changes the latency: not automatable), POLY's sensitivity
         {"mode", "Mode", Kind::Choice, 0.0f, kModes},
-        {"poly_sense", "Poly Sensitivity", Kind::Float, tPolyRange(20.0f), {}, [](float t) { return fmt("%.0f dB", polyRangeDb(t)); }},
+        {"poly_sense", "Poly Sensitivity", Kind::Float, 0.5f, {}, [](float t) { return fmt("%.0f %%", 100.0f * t); }},
         // NOTES: articulation, the notes' envelope, legato
         {"articulation", "Articulation", Kind::Choice, 0.0f, kArticulations},
         {"legato", "Legato", Kind::Bool, 0.0f},
@@ -337,7 +335,7 @@ inline Settings toSettings(const float* v) {
     s.reverbDamp = f(ReverbDamp);
     s.reverbPreS = 0.2f * f(ReverbPre);
     s.poly = c(Mode) == 1;
-    s.polyRangeDb = polyRangeDb(f(PolySense));
+    s.polySense = f(PolySense);
     return s;
 }
 

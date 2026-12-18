@@ -33,27 +33,37 @@ Every 5.3 ms (one *hop*) the input is analysed and drives up to eight wavetable 
 | **Filter** | One stereo filter on the synth, nine models, zero-delay feedback (stable up to Nyquist), saturating where the circuit does: LADDER (Moog, 24 dB), DIODE (TB-303), MS-20 (Korg 35, screaming resonance), SEM (Oberheim, 12 dB state-variable), OTA (CEM 3320 / Prophet-5), DIGITAL (clean), FORMANT (three band-passes on a vowel, A → U along the cutoff), COMB (+ / −), PHASER (four all-passes). LP / BP / HP / NOTCH where the model has them. KEY: the cutoff follows the synth's note; ENV: the playing's level opens or closes it (up to 5 octaves) | every model and mode stays finite and under +6 dB on white noise at full resonance and drive with the cutoff swept 20 Hz → 20 kHz (a soft limit at the output); LP at 1 kHz: −37 dB at 8 kHz for the 12 dB models, −72 to −74 dB for the 24 dB ones; 0.04 – 0.37 % of a core per channel |
 | **Breath** | What is not periodic (breath, bow, consonants) is resynthesised as noise, louder when the input is less periodic. Four colours: FLUTE (jet noise in narrow bands on the synth's own harmonics, over a soft hiss), AIR (bright hiss), WHISPER (the input's vowels), INPUT (the input's own spectrum, the darkest) | A touch, not a layer: squared curve, at most 10 dB under the synth (FLUTE), -30 dB around 30 %; off by default, in 14 presets at -32 to -17 dB. Spectral centroid on an A4 voice: FLUTE 1.9 kHz (36 % on the harmonics, 8 % for plain noise), AIR 3.7 kHz, WHISPER 1.3 kHz, INPUT 0.7 kHz |
 
-**POLY (0.4).** A second tracker (dsp/include/nodal/poly.h) listens on the semitone grid
-from E1 to C8. Each hop: two spectra (4096 and 2048 points at 44.1 / 48 kHz: the long one
-under C4, the short one above), their peaks, and for each key a harmonic salience (Klapuri's
-weights, the partials of a string allowed to sit sharp: the stiffness is learnt, as is the
-instrument's tuning). Notes start at an **attack**: the spectral flux jumps, and the keys
-are searched in what the attack *added* (the spectrum after it minus the one before), the
-loudest first, each found note's harmonics taken away (capped by its neighbours' level, so
-a shared partial is shared), a key confirmed on two hops in a row, eight at most per attack.
-While a note sounds its level follows its own learnt spectrum (a few non-negative updates
-per hop, the notes sharing their partials); it ends when it falls 40 dB under its attack,
-drops quickly, or is only the harmonic of a much louder note. A note held without an
-attack (a pad, a swell) starts after 50 ms if it does not decay. Ten notes at once, six
-voices each; QUANTIZE drops the keys outside the scale, TRANSPOSE / RANGE / HARMONY apply
-to every note. Latency in ALIGNED: one analysis window (43 ms at 48 kHz).
+**POLY (0.4).** The notes come from a small neural network: the S model of
+[JIT-MPE](https://github.com/Frieve-A/jit-mpe) (Yoshiyuki Kobayashi, MIT license: code and
+weights), a causal multi-pitch estimator trained on guitar, piano, strings and voices, ported to
+C++ in dsp/include/nodal/mpe.h (86 000 weights, embedded in the plugin). Every 20 ms: two
+spectra (48 and 16 ms windows, sharp at the end), 300 bands of a third of a semitone, eight
+convolution layers, the harmonics of each key gathered, the intervals between keys (octave,
+fifth...), then one small recurrent cell per key, which says if the key sounds, on the 88 keys
+of a piano (A0 – C8). Its windows are in milliseconds: any sample rate, no resampling. The
+frame's computation is spread over 13 steps of 0.5 ms, so no audio block carries it whole.
+Over it, dsp/include/nodal/poly.h makes notes as a pressure: a key starts when the network
+hears it and the key itself is above GATE, its level follows the key's own band (a piano note
+fades as it does), it ends when the network stops hearing it or 20 dB under its peak (the
+pedal's ringing goes), and strikes again when the network sees a new onset. SENSITIVITY
+moves the network's threshold (50 %: as calibrated). Ten notes at once, six voices each;
+QUANTIZE drops the keys outside the scale, TRANSPOSE / RANGE / HARMONY apply to every note.
+Latency in ALIGNED: 45 ms, the average delay from a key struck to its note.
 
-Measured (`nodal_render --polytrack`): on a cheap piano playing the melody of the reference
-video (72 notes, up to 13 at once) 62 notes are found 43 ms after their attack on average,
-with 12 false notes (2 outside the chord); the pitch classes are wrong 3.6 % of the time. A
-C–E–G chord: 3 / 3, nothing else. The tracker costs about 1 % of a core; the heaviest POLY
-preset (10 notes × 7 voices) 7 – 11 % at 44.1 – 96 kHz. MONO is untouched: the 72 presets
-of 0.3 render bit for bit the same.
+Measured against the reference: in the video the same piano take is played, then played
+through the model plugin (the same notes, 17.26 s later, chroma correlation 0.95). Rendered
+through NODAL (sine, no reverb) and compared to the model's output by pitch class every 20 ms:
+
+| | F1 | notes the model does not play (energy) | chroma correlation |
+|---|---|---|---|
+| the piano itself (the ceiling) | 86 % | 7.3 % | 0.95 |
+| 0.4 first tracker (spectral peaks) | 53 % | 10.5 % | 0.61 |
+| 0.4 network (LIVE) | 80 % | 5.2 % | 0.88 |
+| 0.4 network (ALIGNED) | 84 % | 4.8 % | 0.93 |
+
+A C–E–G chord: 3 / 3. The network costs about 10 % of a core (1.9 ms a frame), the POLY
+presets with it about 13 % at 48 kHz on an idle machine. MONO is untouched: the 72
+presets of 0.3 render bit for bit the same.
 
 **Attacks (0.3).** At an attack (the level jumping 7 dB over its recent average, 60 ms
 apart at least) the pitch's median (STEADY) starts again: what came before says nothing
@@ -136,7 +146,7 @@ playing's dynamics and brightness.
 | **TABLE** | 52 factory tables or your own, POSITION, TRACK (the input's brightness moves the position), FORMANT (imprint of the input's formants), FORMANT SHIFT |
 | **UNISON** | VOICES 1 – 8, DETUNE, WT SPREAD (each voice at another position), WIDTH |
 | **FILTER** | TYPE (OFF and the nine models), LP / BP / HP / NOTCH, CUTOFF (20 Hz – 20 kHz), RESONANCE, DRIVE, KEY TRACK, ENVELOPE, and its response drawn live (the cutoff where KEY and ENV have moved it) |
-| **DETECT** (POLY) | GATE (the quietest note that can start), DEPTH (10 – 32 dB: how far under the loudest note of a chord a note is still heard) |
+| **DETECT** (POLY) | GATE (the quietest note that can start), SENSITIVITY (how readily the network counts a key as played; 50 % as calibrated) |
 | **DYNAMICS** (MONO) | RELEASE (time to fall 30 dB, 50 ms – 4 s), GATE, VOICED ONLY (mutes the synth on unpitched sounds), SENSITIVITY (pitch detection threshold), STEADY (0 – 120 ms: round trips shorter than this are ignored) |
 | **COLOR** | BREATH and its mode (FLUTE / AIR / WHISPER / INPUT), SUB (sine an octave down), TONE (low-pass), DRIVE |
 | **OUTPUT** | ALIGNED / LIVE, OUTPUT, MIX |
@@ -255,3 +265,6 @@ pluck, harmonics). The cycles are in `resources/akwf`, their harmonics are compu
 ## License
 
 GPLv3 (JUCE is used under the AGPLv3 / GPLv3 terms).
+
+The POLY note network is JIT-MPE by Yoshiyuki Kobayashi (MIT): its weights are in
+`resources/jitmpe` with their license.
