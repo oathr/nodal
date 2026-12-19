@@ -208,8 +208,8 @@ canvas { display: block; }
 .envbox span { position: absolute; font-size: 8px; color: var(--ink2); letter-spacing: .6px; top: 3px; }
 
 /* PLATE ------------------------------------------------------------------------------- */
-.plate { width: 480px; height: 440px; border: 1px solid var(--edge); position: relative; background: #090909; overflow: hidden; }
-.col:has(#tableCard:not([data-src="0"])) .plate { height: 350px; }  /* SPECTRAL / SAMPLE: room for the drawing */
+.plate { width: 420px; height: 385px; border: 1px solid var(--edge); position: relative; background: #090909; overflow: hidden; }
+.col:has(#tableCard:not([data-src="0"])) .plate { height: 320px; }  /* SPECTRAL / SAMPLE: room for the drawing */
 .plate canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 .plate .tag { position: absolute; background: var(--ink); color: var(--dark); font-size: 9px; letter-spacing: 1.2px; padding: 3px 6px; z-index: 2; }
 .plate .tag.r { right: 0; }
@@ -332,7 +332,7 @@ canvas { display: block; }
   </header>
 
   <!-- Left: what comes in, and how it becomes a pitch -->
-  <div class="col" style="left:20px;width:360px">
+  <div class="col" style="left:20px;width:390px">
     <div class="card grow" style="--tint:var(--mint);--accent:var(--mint)">
       <h2><span class="no">01</span>SOURCE<span class="code">IN // ANALYSIS</span></h2>
       <div class="body">
@@ -402,7 +402,7 @@ canvas { display: block; }
   </div>
 
   <!-- Centre: the plate, and the table that sounds -->
-  <div class="col" style="left:400px;width:480px">
+  <div class="col" style="left:430px;width:420px">
     <div class="plate" id="plate">
       <canvas id="plateCanvas"></canvas>
       <div class="tag">PLATE // CHLADNI</div>
@@ -452,7 +452,7 @@ canvas { display: block; }
   </div>
 
   <!-- Right: tabs (the synth, the notes, the space, the movement), and OUTPUT always -->
-  <div class="col" style="left:900px;width:360px">
+  <div class="col" style="left:870px;width:390px">
     <div class="tabs" id="tabs"><button data-tab="synth">SYNTH<i></i></button><button data-tab="notes">NOTES<i></i></button><button data-tab="fx">FX<i></i></button><button data-tab="mod">MOD<i></i></button></div>
     <div class="pane" data-pane="synth">
     <div class="card" style="--tint:var(--sky);--accent:var(--sky)">
@@ -2791,7 +2791,7 @@ const plate = {
     try { if (on) document.documentElement.requestFullscreen?.().catch(() => {}); else if (document.fullscreenElement) document.exitFullscreen(); } catch {}
     if (on) {  // a stand-in keeps the page's layout while the plate fills the window
       this.holder = document.createElement('div');
-      this.holder.style.cssText = 'width:480px;height:440px;flex:none';
+      this.holder.style.cssText = 'width:420px;height:385px;flex:none';
       el.parentElement.insertBefore(this.holder, el);
     } else if (this.holder) { this.holder.remove(); this.holder = null; }
     el.classList.toggle('full', on);
