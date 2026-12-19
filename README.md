@@ -65,8 +65,7 @@ A C–E–G chord: 3 / 3. The network costs about 10 % of a core (1.9 ms a frame
 presets with it about 13 % at 48 kHz on an idle machine. MONO is untouched: the 72
 presets of 0.3 render bit for bit the same.
 
-**Attacks (0.3).** At an attack (the level jumping 7 dB over its recent average, 60 ms
-apart at least) the pitch's median (STEADY) starts again: what came before says nothing
+**Attacks (0.3).** At an attack (60 ms apart at least) the pitch's median (STEADY) starts again: what came before says nothing
 about the new note. In NOTES the note waits until its pitch is known (a new pitch, or half
 an analysis window for a repeated note), and the note it interrupts is damped (a string
 plucked again) without taking the new attack's loudness. Measured (`--analyse`, plucked
@@ -74,6 +73,14 @@ notes with leaps of 5 – 12 semitones, ALIGNED): time on a wrong pitch after an
 53 ms on average in 0.2, 25 ms in FOLLOW, 15 ms in NOTES; the share of the attacks' energy
 on a wrong pitch 38.5 % → 10.3 % → 6.0 %. FOLLOW is otherwise unchanged: with the restart
 off, the 60 presets of 0.2 render the same (difference under −130 dB).
+
+An attack is the signal against itself (0.4): its 5 ms power 4 dB over its lowest of 8 – 30 ms
+before, and its peaks 1.3 × their own 40 ms average. Until 0.4 the peaks were set against the
+average of the signal: a voice with sharp glottal pulses (peaks far over its mean) was an
+attack every 60 ms, and NOTES started a note each time. Notes started on the sung test phrase
+(11 notes): 165 → 16; repeated piano notes: 38 → 3 for 2; attacks found in a piano
+melody: 26 of 38 with none false (before: 146 triggers, 108 false). Wrong pitch after an
+attack: 14.8 → 15.4 ms in NOTES, FOLLOW unchanged.
 
 **Harmony (0.3).** Up to three more voices at ±24 semitones from the played note, each with
 its level and pan. With QUANTIZE on they land in the scale: an interval out of it goes to
@@ -146,7 +153,7 @@ playing's dynamics and brightness.
 | **PRESETS** | ◀ ▶ and the menu; **LOCK** keeps what a preset, INIT or the dice would change: MIX, OUTPUT, LATENCY, MONO / POLY, TRANSPOSE, FINE, RANGE, QUANTIZE + KEY, TUNE, INPUT GAIN, COMPRESS, GATE (a padlock on each locked control; also from a control's right-click menu). Kept with the session, and the default of new instances |
 | **RANDOM** (the dice, top right) | a new sound: table, position, formant, transpose (an octave or not), unison, filter, colour, envelope, harmony, the two MODs, delay and reverb, each in a range where it stays musical. The playing settings (gate, sensitivity, steady, latency, mode) and the locked controls stay |
 | **TABLE** | 52 factory tables or your own; drag the drawing up / down (or the wheel over it) to move through the frames; POSITION, TRACK (the input's brightness moves the position), FORMANT (imprint of the input's formants), FORMANT SHIFT |
-| **SOURCE** (TABLE card) | TABLE, SPECTRAL or SAMPLE, with a sound file (FILE / FOLDER / arrows, 30 s at most, saved in the session). Its note is found on load (YIN, median of its periodic frames; C4 when it has none), in about 0.2 s for 10 s. SPECTRAL turns it into a wavetable along its time (up to 256 frames: the energy around each harmonic of the local pitch, the phases of its loudest moment): the sample's timbre at any pitch, perfectly steady, travelled at SCAN (100 % = its own speed); the formants still apply. SAMPLE replays the file from its own note to each voice's (octave mip-maps: no aliasing up to four octaves up), looped just after its loudest moment (crossfaded, a whole number of periods). START, SCAN, LOOP; drag the drawing to move START. Every note (MONO NOTES, POLY) starts it again; in FOLLOW, an attack of the peaks over their own average (+4 dB). Measured on a trumpet, a shofar, a guitar and saws: in tune within 0.35 st on a sung phrase, in both modes |
+| **SOURCE** (TABLE card) | TABLE, SPECTRAL or SAMPLE, with a sound file (FILE / FOLDER / arrows, 30 s at most, saved in the session). Its note is found on load (YIN, median of its periodic frames; C4 when it has none), in about 0.2 s for 10 s. SPECTRAL turns it into a wavetable along its time (up to 256 frames: the energy around each harmonic of the local pitch, the phases of its loudest moment): the sample's timbre at any pitch, perfectly steady, travelled at SCAN (100 % = its own speed); the formants still apply. SAMPLE replays the file from its own note to each voice's (octave mip-maps: no aliasing up to four octaves up), looped just after its loudest moment (crossfaded, a whole number of periods). START, SCAN, LOOP; drag the drawing to move START. Every note (MONO NOTES, POLY) starts it again; in FOLLOW, an attack. Measured on a trumpet, a shofar, a guitar and saws: in tune within 0.35 st on a sung phrase, in both modes |
 | **UNISON** | VOICES 1 – 8, DETUNE, WT SPREAD (each voice at another position), WIDTH |
 | **FILTER** | TYPE (OFF and the nine models), LP / BP / HP / NOTCH, CUTOFF (20 Hz – 20 kHz), RESONANCE, DRIVE, KEY TRACK, ENVELOPE, and its response drawn live (the cutoff where KEY and ENV have moved it) |
 | **DETECT** (POLY) | GATE (the quietest note that can start), SENSITIVITY (how readily the network counts a key as played; 50 % as calibrated) |

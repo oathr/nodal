@@ -233,6 +233,8 @@ public:
         onsetFastAttack_ = smoothingCoef(0.0005f, sampleRate);
         onsetFastRelease_ = smoothingCoef(0.015f, sampleRate);
         onsetSlowCoef_ = smoothingCoef(0.04f, sampleRate);
+        onsetPowerCoef_ = smoothingCoef(0.005f, sampleRate);
+        onsetStep_ = std::max(1, int(0.0025f * sampleRate));
         onsetHoldoff_ = int(0.06f * sampleRate);
         duckCoef_ = smoothingCoef(0.02f, sampleRate);
         reset();
@@ -277,8 +279,9 @@ public:
         filterModelNow_ = -1;
         delayFx_.reset();
         reverbFx_.reset();
-        onsetFast_ = onsetSlow_ = onsetPeakAvg_ = 0.0f;
-        sinceSampleAttack_ = 1 << 30;
+        onsetFast_ = onsetPeakAvg_ = onsetPower_ = onsetBefore_ = 0.0f;
+        onsetPast_.fill(0.0f);
+        onsetPastAt_ = onsetCount_ = 0;
         sampleAttack_ = false;
         sinceOnset_ = 1 << 30;
         onset_ = false;
@@ -384,15 +387,23 @@ public:
             amp_ += ampSmoothCoef_ * (crest_ * peak_ - amp_);
             inPeak_ = std::max(inPeak_, a);
 
-            // Attacks: a fast envelope jumping 7 dB over a slow one, loud enough, 60 ms apart.
+            // Attacks, loud enough and 60 ms apart: the 5 ms power 4 dB over its lowest of 8..30 ms ago, and
+            // the peaks 1.3 x their own 40 ms average. Both measures are the signal against itself: a spiky
+            // voice (peaks far over its mean) is not an attack every 60 ms, a steady note is none.
             onsetFast_ += (a > onsetFast_ ? onsetFastAttack_ : onsetFastRelease_) * (a - onsetFast_);
-            onsetSlow_ += onsetSlowCoef_ * (a - onsetSlow_);
-            // SAMPLE / SPECTRAL in FOLLOW: the sample starts again on an attack of the peaks over their own
-            // 40 ms average (+4 dB). Against the average of the signal, a spiky voice would be one every 60 ms.
             onsetPeakAvg_ += onsetSlowCoef_ * (onsetFast_ - onsetPeakAvg_);
-            if (++sinceSampleAttack_ > onsetHoldoff_ && onsetFast_ > 1.6f * onsetPeakAvg_ + 1.0e-5f && onsetFast_ > gateLin_)
-                sampleAttack_ = true, sinceSampleAttack_ = 0;
-            if (++sinceOnset_ > onsetHoldoff_ && onsetFast_ > 2.2f * onsetSlow_ + 1.0e-5f && onsetFast_ > gateLin_) {
+            onsetPower_ += onsetPowerCoef_ * (mono * mono - onsetPower_);
+            if (++onsetCount_ >= onsetStep_) {
+                onsetCount_ = 0;
+                onsetPastAt_ = (onsetPastAt_ + 1) % int(onsetPast_.size());
+                onsetPast_[size_t(onsetPastAt_)] = onsetPower_;
+                const int size = int(onsetPast_.size());
+                onsetBefore_ = onsetPast_[size_t((onsetPastAt_ + size - 3) % size)];
+                for (int k = 4; k <= 12; ++k) onsetBefore_ = std::min(onsetBefore_, onsetPast_[size_t((onsetPastAt_ + size - k) % size)]);
+            }
+            if (++sinceOnset_ > onsetHoldoff_ && onsetPower_ > 2.5119f * onsetBefore_ + 1.0e-10f
+                && onsetFast_ > 1.3f * onsetPeakAvg_ + 1.0e-5f && onsetFast_ > gateLin_) {
+                sampleAttack_ = true;  // SAMPLE / SPECTRAL in FOLLOW: the sample starts again
                 if (!onset_ && notes) {
                     Layer& held = layers_[size_t(current_)];
                     held.cap = levelNow_;
@@ -1351,9 +1362,11 @@ private:
 
 
     float onsetPeakAvg_ = 0.0f;
-    int sinceSampleAttack_ = 1 << 30;
     bool sampleAttack_ = false;
-    float onsetFast_ = 0.0f, onsetSlow_ = 0.0f, onsetFastAttack_ = 0.1f, onsetFastRelease_ = 0.01f, onsetSlowCoef_ = 0.001f;
+    float onsetFast_ = 0.0f, onsetFastAttack_ = 0.1f, onsetFastRelease_ = 0.01f, onsetSlowCoef_ = 0.001f;
+    float onsetPower_ = 0.0f, onsetPowerCoef_ = 0.001f, onsetBefore_ = 0.0f;
+    std::array<float, 16> onsetPast_{};  // the 5 ms power every 2.5 ms
+    int onsetPastAt_ = 0, onsetCount_ = 0, onsetStep_ = 120;
     float duckCoef_ = 0.001f;
     int sinceOnset_ = 1 << 30, onsetHoldoff_ = 2880, pendingHops_ = 0, changeHops_ = 0, quietHops_ = 0;
     bool onset_ = false, onsetSeen_ = false, restartOnOnset_ = true;
