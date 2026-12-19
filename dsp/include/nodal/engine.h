@@ -181,6 +181,7 @@ public:
         sampleRate_ = sampleRate;
         analyzer_.prepare(sampleRate);
         filter_.prepare(sampleRate);
+        breathCoef_ = 1.0f - std::exp(-1.0f / (0.05f * sampleRate));
         delayFx_.prepare(sampleRate);
         reverbFx_.prepare(sampleRate);
         analyzer_.setThreshold(settings_.threshold);
@@ -263,6 +264,7 @@ public:
         subPhase_ = 0.0;
         tone_[0] = tone_[1] = {};
         filter_.reset();
+        filterPre_ = filterPost_ = 0.0f;
         filterTick_ = 0;
         filterOct_ = -1.0f;
         filterModelNow_ = -1;
@@ -459,13 +461,6 @@ public:
                 synthL += sub;
                 synthR += sub;
             }
-            if (s.breath > 0.0f || breathEnd_ > 0.0f) {
-                const float b = (breathStart_ + (breathEnd_ - breathStart_) * w) * level * 1.4142f;
-                synthL += noiseOla_[0][size_t(noiseRead_)] * b;
-                synthR += noiseOla_[1][size_t(noiseRead_)] * b;
-            }
-            noiseOla_[0][size_t(noiseRead_)] = noiseOla_[1][size_t(noiseRead_)] = 0.0f;
-            if (++noiseRead_ == noiseSize_) noiseRead_ = 0;
 
             if (s.filterModel > 0) {
                 // The cutoff is worked out every 16 samples (in octaves, smoothed: no zipper).
@@ -479,9 +474,23 @@ public:
                     filter_.set(Filter::Model(std::clamp(s.filterModel, 0, Filter::kModels - 1)), Filter::Mode(std::clamp(s.filterMode, 0, 3)),
                                 std::exp2(filterOct_), std::clamp(s.filterRes + modResonance_, 0.0f, 1.0f), s.filterDrive);
                 }
+                const float pre = synthL * synthL + synthR * synthR;
                 synthL = filter_.process(0, synthL);
                 synthR = filter_.process(1, synthR);
+                // What the filter takes from the synth (energy over ~50 ms): the breath follows it.
+                filterPre_ += breathCoef_ * (pre - filterPre_);
+                filterPost_ += breathCoef_ * (synthL * synthL + synthR * synthR - filterPost_);
             }
+            // BREATH after the FILTER: a dark filter would swallow AIR and WHISPER.
+            if (s.breath > 0.0f || breathEnd_ > 0.0f) {
+                // After the FILTER, but no louder next to the synth than without it.
+                const float through = s.filterModel > 0 && filterPre_ > 1.0e-12f ? std::min(1.0f, std::sqrt(filterPost_ / filterPre_)) : 1.0f;
+                const float b = (breathStart_ + (breathEnd_ - breathStart_) * w) * level * through * 1.4142f;
+                synthL += noiseOla_[0][size_t(noiseRead_)] * b;
+                synthR += noiseOla_[1][size_t(noiseRead_)] * b;
+            }
+            noiseOla_[0][size_t(noiseRead_)] = noiseOla_[1][size_t(noiseRead_)] = 0.0f;
+            if (++noiseRead_ == noiseSize_) noiseRead_ = 0;
             if (toneHzNow_ > 0.0f) {
                 synthL = tone_[0].process(synthL, toneG_, toneK_);
                 synthR = tone_[1].process(synthR, toneG_, toneK_);
@@ -1238,6 +1247,7 @@ private:
     float attackCoef_ = 0.1f, releaseCoef_ = 0.001f, ampSmoothCoef_ = 0.01f, paramCoef_ = 0.001f, outCoef_ = 0.001f;
     float peak_ = 0.0f, amp_ = 0.0f, voiceNorm_ = 1.0f, subAmp_ = 0.0f, levelNow_ = 0.0f, inGain_ = 1.0f, inPeak_ = 0.0f, gateLin_ = 0.001f;
     float crestPeak_ = 0.0f, crestPower_ = 0.0f, crestPeakAvg_ = 0.0f, crest_ = 0.7071f, crestCoef_ = 0.001f, crestReleaseCoef_ = 0.001f;
+    float filterPre_ = 0, filterPost_ = 0, breathCoef_ = 0.0005f;  // the breath through the filter
     float gateStart_ = 0, gateEnd_ = 0, voicedStart_ = 1, voicedEnd_ = 1, breathStart_ = 0, breathEnd_ = 0, modGainStart_ = 1, modGainEnd_ = 1;
     float toneG_ = 1.0f, toneK_ = 1.4142f, driveIn_ = 1.0f, driveOut_ = 1.0f;
     float mixNow_ = 1.0f, outNow_ = 1.0f, outLevel_ = 0.0f, bpm_ = 120.0f;

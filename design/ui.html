@@ -60,11 +60,20 @@ header { position: absolute; left: 20px; right: 20px; top: 14px; height: 52px; d
 header > * { flex-shrink: 0; }
 header > .presetbar { flex-shrink: 1; min-width: 0; }
 .dice { width: 64px; flex: 0 0 64px; border: 1px solid var(--edge); background: var(--card); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; cursor: pointer; color: var(--ink); }
-.dice svg { width: 30px; height: 30px; display: block; transition: transform .35s cubic-bezier(.3, 1.6, .5, 1); }
+.dice svg { width: 36px; height: 36px; display: block; overflow: visible; }
+.dice .cube { transform-box: fill-box; transform-origin: 50% 100%; }
+.dice .shadow { fill: #000; opacity: .45; transform-box: fill-box; transform-origin: 50% 50%; }
+.dice .top { fill: #F6F3E8; } .dice .lft { fill: #C9C6B8; } .dice .rgt { fill: #9E9B8E; }
+.dice .pip { fill: #1C1C19; } .dice .edge { fill: none; stroke: rgba(255, 255, 255, .55); stroke-width: .5; }
 .dice small { font-size: 8px; letter-spacing: 1.4px; color: var(--ink2); }
-.dice:hover { background: var(--butter); color: var(--dark); }
-.dice:hover small { color: var(--dark); }
-.dice.roll svg { transform: rotate(200deg) scale(.86); }
+.dice:hover { background: rgba(242, 231, 155, .1); color: var(--butter); }
+.dice:hover .top { fill: var(--butter); } .dice:hover .lft { fill: #CFC476; } .dice:hover .rgt { fill: #A99F58; }
+.dice:hover small { color: var(--butter); }
+.dice.roll .cube { animation: diceHop .46s cubic-bezier(.3, .7, .4, 1); }
+.dice.roll .shadow { animation: diceShadow .46s cubic-bezier(.3, .7, .4, 1); }
+@keyframes diceHop { 0% { transform: none; } 12% { transform: translateY(1px) scale(1.08, .9); } 45% { transform: translateY(-9px) rotate(-14deg); }
+  78% { transform: translateY(0) rotate(4deg) scale(1.06, .93); } 100% { transform: none; } }
+@keyframes diceShadow { 0%, 100% { transform: none; } 45% { transform: scale(.6); opacity: .2; } }
 /* LOCK: what the presets and the dice leave alone */
 .presetbar .lockbtn { width: 54px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; cursor: pointer; border-left: 1px solid var(--edge); color: var(--ink2); font-size: 8px; letter-spacing: 1.2px; }
 .presetbar .lockbtn svg { width: 11px; height: 13px; display: block; }
@@ -282,7 +291,7 @@ canvas { display: block; }
       <div>CPU<b id="stCpu">—</b></div><div>RATE<b id="stRate">—</b></div>
       <div>LATENCY<b id="stLat">—</b></div><div>VOICES<b id="stVoices">—</b></div>
     </div>
-    <div class="dice" id="dice"><svg viewBox="0 0 30 30" id="diceFace"></svg><small>RANDOM</small></div>
+    <div class="dice" id="dice"><svg viewBox="0 0 40 42" id="diceFace"></svg><small>RANDOM</small></div>
   </header>
 
   <!-- Left: what comes in, and how it becomes a pitch -->
@@ -1338,19 +1347,32 @@ locks.refresh();
 // ======================================================================================
 const dice = {
   rolls: 0, face: 5,
+  // Isometric: three faces, the rolled one on top (a real die's neighbours on the sides).
   draw() {
-    const pips = { 1: [[15, 15]], 2: [[9, 9], [21, 21]], 3: [[8, 8], [15, 15], [22, 22]], 4: [[9, 9], [21, 9], [9, 21], [21, 21]],
-      5: [[8, 8], [22, 8], [15, 15], [8, 22], [22, 22]], 6: [[9, 7.5], [21, 7.5], [9, 15], [21, 15], [9, 22.5], [21, 22.5]] }[this.face];
-    document.getElementById('diceFace').innerHTML = '<rect x="1.5" y="1.5" width="27" height="27" rx="6" fill="none" stroke="currentColor" stroke-width="1.6"/>'
-      + pips.map(([x, y]) => `<circle cx="${x}" cy="${y}" r="2.6" fill="currentColor"/>`).join('');
+    const PIPS = { 1: [[15, 15]], 2: [[9, 9], [21, 21]], 3: [[8, 8], [15, 15], [22, 22]], 4: [[9, 9], [21, 9], [9, 21], [21, 21]],
+      5: [[8, 8], [22, 8], [15, 15], [8, 22], [22, 22]], 6: [[9, 7.5], [21, 7.5], [9, 15], [21, 15], [9, 22.5], [21, 22.5]] };
+    const SIDES = { 1: [2, 3], 2: [1, 4], 3: [1, 5], 4: [5, 6], 5: [1, 3], 6: [2, 4] };
+    const k = 15.2 / 30, h = 8.8 / 30, d = 17.6 / 30;  // one face of 30 units: edge 17.6, 30 degrees
+    const face = (cls, m, n) => `<g transform="matrix(${m.join(' ')})"><rect class="${cls}" x="0" y="0" width="30" height="30" rx="5"/>`
+      + `<rect class="edge" x=".6" y=".6" width="28.8" height="28.8" rx="4.6"/>`
+      + PIPS[n].map(([x, y]) => `<circle class="pip" cx="${x}" cy="${y}" r="2.7"/>`).join('') + '</g>';
+    const [l, r] = SIDES[this.face];
+    document.getElementById('diceFace').innerHTML = '<ellipse class="shadow" cx="20" cy="39.5" rx="13" ry="2.4"/><g class="cube">'
+      + face('top', [k, h, -k, h, 20, 2.4], this.face)
+      + face('lft', [k, h, 0, d, 4.8, 11.2], l)
+      + face('rgt', [k, -h, 0, d, 20, 20], r) + '</g>';
   },
   roll() {
     this.rolls++;
     let f; do { f = 1 + Math.floor(Math.random() * 6); } while (f === this.face);
     this.face = f;
     const el = document.getElementById('dice');
-    el.classList.add('roll');
-    setTimeout(() => { this.draw(); el.classList.remove('roll'); }, 180);
+    // A tumble: faces flicker in the air, the drawn one lands.
+    el.classList.remove('roll'); void el.offsetWidth; el.classList.add('roll');
+    const land = f;
+    [60, 130, 200].forEach((t) => setTimeout(() => { this.face = 1 + Math.floor(Math.random() * 6); this.draw(); }, t));
+    setTimeout(() => { this.face = land; this.draw(); }, 270);
+    setTimeout(() => el.classList.remove('roll'), 470);
     if (bridge.juce) bridge.native('rollDice');
     else { sim.roll(); presets.show(DICE_PRESET); }
   },
