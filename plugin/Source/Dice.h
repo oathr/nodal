@@ -35,6 +35,7 @@ inline const std::vector<LockGroup>& lockGroups() {
         {"input", "INPUT GAIN", {"input_gain"}},
         {"compress", "COMPRESS", {"compress"}},
         {"gate", "GATE", {"gate"}},
+        {"source", "SOURCE (TABLE / SPECTRAL / SAMPLE)", {"source", "sample_start", "sample_scan", "sample_loop"}},
     };
     return groups;
 }

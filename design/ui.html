@@ -241,6 +241,13 @@ canvas { display: block; }
 .tbtn { font: inherit; font-size: 9.5px; letter-spacing: 1.1px; border: 1px solid var(--edge); background: transparent; color: var(--ink); padding: 0 9px; cursor: pointer; height: 26px; }
 .tbtn:hover { background: var(--butter); color: var(--dark); }
 .trow { display: flex; gap: 6px; }
+/* SOURCE: the table, or a sample (SPECTRAL / SAMPLE) */
+.srcrow { display: flex; gap: 6px; }
+.srcrow .seg { flex: 1; height: 22px; }
+.srcrow .toggle { height: 22px; padding: 0 10px; font-size: 9.5px; letter-spacing: 1.2px; }
+#tableCard[data-src="0"] .sample-only { display: none !important; }
+#tableCard:not([data-src="0"]) .table-only { display: none !important; }
+#tableCard[data-src="2"] .nosample { opacity: .35; }  /* SAMPLE: the file as it is, no spectral controls */
 .wtbox { border: 1px solid var(--edge); min-height: 52px; background: var(--well); position: relative; }
 .err { color: #FF9DB5; font-size: 9.5px; position: absolute; left: 8px; right: 8px; bottom: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: rgba(10,10,9,.85); padding: 1px 4px; pointer-events: none; }
 .err:empty { display: none; }
@@ -376,9 +383,10 @@ canvas { display: block; }
       <div class="cross" style="left:8px;bottom:28px"></div><div class="cross" style="right:8px;bottom:28px"></div>
       <div class="big" id="plateNote"></div>
     </div>
-    <div class="card grow" style="--tint:var(--lilac);--accent:var(--lilac)">
+    <div class="card grow" id="tableCard" data-src="0" style="--tint:var(--lilac);--accent:var(--lilac)">
       <h2><span class="no">04</span>TABLE<span class="code" id="tableCode">FACTORY</span></h2>
       <div class="body" style="gap:6px">
+        <div class="srcrow"><div class="seg" data-choice="source"></div><div class="toggle sample-only" data-toggle="sample_loop"><span class="dot"></span>LOOP</div></div>
         <div class="trow">
           <div class="tb" style="flex:1">
             <div class="arrow" id="tablePrev" title="Previous table">&#9664;</div>
@@ -391,10 +399,12 @@ canvas { display: block; }
         </div>
         <div class="wtbox growbox"><canvas id="wtCanvas"></canvas><div class="err" id="tableErr"></div></div>
         <div class="grid2">
-          <div class="ctl" data-id="position"></div>
-          <div class="ctl bipolar" data-id="track"></div>
-          <div class="ctl" data-id="formant"></div>
-          <div class="ctl bipolar" data-id="formant_shift"></div>
+          <div class="ctl table-only" data-id="position"></div>
+          <div class="ctl bipolar table-only" data-id="track"></div>
+          <div class="ctl sample-only" data-id="sample_start"></div>
+          <div class="ctl sample-only nosample" data-id="sample_scan"></div>
+          <div class="ctl nosample" data-id="formant"></div>
+          <div class="ctl bipolar nosample" data-id="formant_shift"></div>
         </div>
       </div>
     </div>
@@ -590,6 +600,10 @@ const SPECS = {
   track: S('slider', .5, bip, { label: 'TRACK' }),
   formant: S('slider', .5, pct, { label: 'FORMANT' }),
   formant_shift: S('slider', .5, t => sgn(-12 + 24 * t) + ' st', { label: 'FORMANT SHIFT' }),
+  source: S('choice', 0, null, { choices: ['Table', 'Spectral', 'Sample'] }),
+  sample_start: S('slider', 0, pct, { label: 'START' }),
+  sample_scan: S('slider', .5, t => t <= 0 ? 'frozen' : Math.round(200 * t) + ' %', { label: 'SCAN' }),
+  sample_loop: S('toggle', 1, null),
   voices: S('choice', 2, null, { choices: ['1', '2', '3', '4', '5', '6', '7', '8'] }),
   detune: S('slider', Math.sqrt(12 / 50), t => (50 * t * t).toFixed(1) + ' ct', { label: 'DETUNE' }),
   spread: S('slider', .15, pct, { label: 'WT SPREAD' }),
@@ -669,6 +683,10 @@ const HELP = {
   track: 'The input\'s brightness moves the position: + playing brighter goes forward, - backward.',
   formant: 'Imprints the input\'s formants (its vowels, its body) on the table.',
   formant_shift: 'Moves those formants up or down: bigger or smaller body, independent of the pitch.',
+  source: 'TABLE: the wavetable. SPECTRAL: a sound file (FILE) turned into a wavetable along its time: its timbre at any pitch, perfectly steady. SAMPLE: the file itself, replayed at each note\'s pitch from its own note.',
+  sample_start: 'Where each note starts in the sample. Drag the drawing up / down too.',
+  sample_scan: 'SPECTRAL: how fast a note travels through the sample\'s timbre. 100 %: its own speed; 0: frozen at START.',
+  sample_loop: 'SAMPLE: loops just after its loudest moment (crossfaded). SPECTRAL: the timbre goes back and forth there. Off: once through.',
   voices: 'Unison voices.',
   detune: 'Spread of the voices\' tuning.',
   spread: 'Each voice reads another region of the table.',
@@ -1431,13 +1449,15 @@ const table = {
   info: null, frames: [],
   show(t) {
     this.info = t;
-    const user = t.source === 'user';
-    document.getElementById('tableSrc').textContent = user ? 'USER' : 'FACT';
+    const smp = t.source === 'sample', user = t.source === 'user' || smp;
+    document.getElementById('tableSrc').textContent = smp ? (Math.round(bridge.value('source')) === 1 ? 'SPEC' : 'SMPL') : user ? 'USER' : 'FACT';
     document.getElementById('tableTitle').textContent = t.name;
     const count = t.count || 0, index = t.index >= 0 ? t.index + 1 : 0;
     const where = user ? (t.path ? t.path.split('/').slice(0, -1).join(' / ') : '') : '';
     document.getElementById('tablePath').textContent = `${where ? where + '   ' : ''}${count ? String(index).padStart(2, '0') + ' / ' + String(count).padStart(2, '0') : ''}`;
-    document.getElementById('tableCode').textContent = user ? `FOLDER // ${(t.folder || '').toUpperCase()}` : `FACTORY // ${FACTORY.length} TABLES`;
+    document.getElementById('tableCode').textContent = smp
+      ? (t.sample ? `SAMPLE // ${t.sample.root >= 0 ? noteName(t.sample.root) : 'NO PITCH'} · ${t.sample.seconds.toFixed(1)} S` : 'SAMPLE // NONE')
+      : user ? `FOLDER // ${(t.folder || '').toUpperCase()}` : `FACTORY // ${FACTORY.length} TABLES`;
     document.getElementById('tableErr').textContent = t.error || '';
     // Frames: `shown` frames of 64 points each.
     const n = t.shown || 0, pts = n ? t.preview.length / n : 0;
@@ -1450,10 +1470,10 @@ const table = {
   },
   async menu() {
     const anchor = document.getElementById('tableName');
-    const user = this.info?.source === 'user';
+    const user = this.info?.source === 'user' || this.info?.source === 'sample';
     const items = [];
     let i = 0;
-    for (const [group, names] of TABLE_GROUPS) {
+    if (this.info?.source !== 'sample') for (const [group, names] of TABLE_GROUPS) {
       items.push({ group });
       for (const name of names) { const c = choiceOf(i++); items.push({ label: name, on: !user && Math.round(bridge.value('table')) === c, pick: () => bridge.set('table', c) }); }
     }
@@ -1466,6 +1486,7 @@ const table = {
         items.push({ label: file.replace(/\.(wav|aiff?|flac)$/i, ''), on: user && i === list.current, pick: () => bridge.native('tableLoadIndex', i) });
       });
     } else if (bridge.juce) items.push({ group: 'NO FOLDER YET — PRESS FOLDER' });
+    else if (this.info?.source === 'sample') items.push({ group: 'BROWSER PREVIEW: NO FILES' });
     showMenu(anchor, items, 380);
   },
 };
@@ -1479,6 +1500,13 @@ document.addEventListener('keydown', e => {
   if (document.activeElement && document.activeElement.classList?.contains('ctl')) return;
   if (e.key === 'ArrowLeft') { table.step(-1); e.preventDefault(); }
   if (e.key === 'ArrowRight') { table.step(1); e.preventDefault(); }
+});
+
+// SOURCE: the card shows the controls of the table or of the sample.
+bridge.register('source', v => {
+  document.getElementById('tableCard').dataset.src = String(Math.round(v));
+  if (!bridge.juce) { if (window.__simReady) sim.source(); }
+  else if (table.info) table.show(table.info);
 });
 
 // Tabs: one pane at a time, remembered; a lit square on a tab when something in it is on.
@@ -1590,7 +1618,25 @@ const sim = {
   },
   reset() { for (const id in SPECS) bridge.set(id, SPECS[id].def); },
   changed(id) { if (id === 'table') { const c = Math.round(bridge.value('table')); if (c !== USER_CHOICE) this.factory(factoryOf(c)); } },
-  tableStep(d) { const n = FACTORY.length, c = Math.round(bridge.value('table')); bridge.set('table', choiceOf(((factoryOf(c === USER_CHOICE ? 0 : c) + d) % n + n) % n)); },
+  // SPECTRAL / SAMPLE in the preview: a made-up trumpet (the processor analyses a real file).
+  source() {
+    const src = Math.round(bridge.value('source'));
+    if (!src) { const c = Math.round(bridge.value('table')); this.factory(factoryOf(c === USER_CHOICE ? 0 : c)); return; }
+    const frames = 64, pts = 64, preview = [];
+    for (let f = 0; f < frames; f++) {
+      const u = f / (frames - 1);
+      for (let k = 0; k < pts; k++) {
+        let v = 0;
+        for (let h = 1; h <= 12; h++) v += Math.exp(-h * (.18 + .5 * u)) * Math.sin(2 * Math.PI * h * k / pts + h * .7);
+        preview.push(v / 1.6);
+      }
+    }
+    const overview = Array.from({ length: 400 }, (_, i) => { const t = i / 399; return Math.min(1, t / .02) * (.75 + .25 * Math.exp(-t * 3)) * Math.exp(-Math.max(0, t - .85) * 25) * (.92 + .08 * Math.random()); });
+    table.show({ name: 'Trompette (preview)', source: 'sample', folder: 'Samples', path: 'Trompette (preview).wav', index: 0, count: 1, frames, shown: frames, preview,
+      sample: { root: 84, seconds: 11, loopA: .03, loopB: .17, overview } });
+  },
+  tableStep(d) {
+    if (Math.round(bridge.value('source')) > 0) return; const n = FACTORY.length, c = Math.round(bridge.value('table')); bridge.set('table', choiceOf(((factoryOf(c === USER_CHOICE ? 0 : c) + d) % n + n) % n)); },
   factory(i) {
     const frames = 64, pts = 64, preview = [];
     for (let f = 0; f < frames; f++) {
@@ -1630,7 +1676,10 @@ const sim = {
       let note = m + transpose;
       if (!range.full()) { while (note < range.lo() - 1) note += 12; while (note > range.hi() + 1) note -= 12; }  // RANGE, roughly
       live.midi.push(note + s * det / 100);
-      live.pos.push(Math.min(1, Math.max(0, pos0 + .5 * bridge.value('spread') * s)));
+      const src = Math.round(bridge.value('source')), st = bridge.value('sample_start');
+      const sp = src === 1 ? st + local * 2 * bridge.value('sample_scan') / 11 + .1 * bridge.value('spread') * s
+        : src === 2 ? st + local * Math.pow(2, (note - 84) / 12) / 11 * (1 + .01 * s) : pos0 + .5 * bridge.value('spread') * s;
+      live.pos.push(Math.min(1, Math.max(0, sp)));
       live.lag.push(0);
       live.gain.push(1);
     }
@@ -1769,27 +1818,29 @@ function drawEnvelope() {
   }
 }
 
-// The table's drawing: drag up / down (or the wheel) moves POSITION through its frames.
+// The table's drawing: drag up / down (or the wheel) moves POSITION through its frames (START
+// through the sample with SPECTRAL / SAMPLE).
+const dragId = () => Math.round(bridge.value('source')) > 0 ? 'sample_start' : 'position';
 {
   const c = document.getElementById('wtCanvas');
   let drag = null;
   c.addEventListener('pointerdown', e => {
     if (e.button !== 0) return;
     c.setPointerCapture(e.pointerId);
-    bridge.drag('position', true);
-    drag = { y: e.clientY, h: c.getBoundingClientRect().height };
+    drag = { y: e.clientY, h: c.getBoundingClientRect().height, id: dragId() };
+    bridge.drag(drag.id, true);
   });
   c.addEventListener('pointermove', e => {
     if (!drag) return;
     const d = drag.y - e.clientY;
     drag.y = e.clientY;
-    bridge.set('position', bridge.value('position') + (fine(e) ? .1 : 1) * d / Math.max(120, 2 * drag.h));  // two heights: the whole table
+    bridge.set(drag.id, bridge.value(drag.id) + (fine(e) ? .1 : 1) * d / Math.max(120, 2 * drag.h));  // two heights: the whole table
   });
-  const end = () => { if (drag) { drag = null; bridge.drag('position', false); } };
+  const end = () => { if (drag) { bridge.drag(drag.id, false); drag = null; } };
   c.addEventListener('pointerup', end);
   c.addEventListener('pointercancel', end);
-  c.addEventListener('dblclick', () => setOnce('position', SPECS.position.def));
-  c.addEventListener('wheel', e => { e.preventDefault(); setOnce('position', bridge.value('position') - Math.sign(e.deltaY) * (fine(e) ? .001 : .01)); }, { passive: false });
+  c.addEventListener('dblclick', () => setOnce(dragId(), SPECS[dragId()].def));
+  c.addEventListener('wheel', e => { e.preventDefault(); setOnce(dragId(), bridge.value(dragId()) - Math.sign(e.deltaY) * (fine(e) ? .001 : .01)); }, { passive: false });
   hoverable(c, 'position', d => setOnce('position', bridge.value('position') + d));
 }
 
@@ -1797,6 +1848,8 @@ function drawTable() {
   const c = document.getElementById('wtCanvas'), { w, h, s } = fitCanvas(c), g = c.getContext('2d');
   g.setTransform(s, 0, 0, s, 0, 0);
   g.clearRect(0, 0, w, h);
+  const sm = table.info?.sample;
+  if (Math.round(bridge.value('source')) === 2 && sm) { drawSample(g, w, h, sm); return; }
   const frames = table.frames, n = frames.length;
   if (!n) return;
   // An oblique stack: frame 0 at the front left, the last one at the back right.
@@ -1825,6 +1878,27 @@ function drawTable() {
   });
   g.fillStyle = INK2; g.font = '8px Plex, monospace';
   g.fillText(`FRAME ${String(Math.round(positions[0] * (n - 1)) + 1).padStart(3, '0')} / ${table.info?.frames ?? n}`, w - 92, 10);
+}
+
+// SAMPLE: the sound's outline, its loop, START, and where each voice reads.
+function drawSample(g, w, h, sm) {
+  const ov = sm.overview || [], n = ov.length, x0 = 8, x1 = w - 8, mid = h / 2 + 4, amp = h / 2 - 14;
+  const X = f => x0 + f * (x1 - x0);
+  if (bridge.value('sample_loop') > .5) {
+    g.fillStyle = 'rgba(198,184,255,.16)'; g.fillRect(X(sm.loopA), 12, X(sm.loopB) - X(sm.loopA), h - 16);
+    g.fillStyle = css('--lilac'); g.fillRect(X(sm.loopA), 12, 1, h - 16); g.fillRect(X(sm.loopB) - 1, 12, 1, h - 16);
+    g.font = '8px Plex, monospace'; g.fillText('LOOP', X(sm.loopA) + 4, 21);
+  }
+  g.strokeStyle = 'rgba(236,234,223,.42)'; g.lineWidth = 1;
+  g.beginPath();
+  for (let i = 0; i < n; i++) { const x = X(i / Math.max(1, n - 1)), v = ov[i] * amp; g.moveTo(x, mid - v); g.lineTo(x, mid + v + .5); }
+  g.stroke();
+  const st = bridge.value('sample_start');
+  g.fillStyle = css('--butter'); g.fillRect(X(st) - 1, 10, 2, h - 12);
+  g.font = '8px Plex, monospace'; g.fillText('START', Math.min(X(st) + 4, w - 34), h - 4);
+  (live.pos || []).forEach((p, v) => { g.fillStyle = v ? 'rgba(236,234,223,.45)' : INK; g.fillRect(X(p) - (v ? .5 : 1), 12, v ? 1 : 2, h - 16); });
+  g.fillStyle = INK2;
+  g.fillText(`${sm.root >= 0 ? noteName(sm.root) : 'NO PITCH'} · ${sm.seconds.toFixed(1)} S`, w - 76, 10);
 }
 
 // PITCH ROLL: the last 5 s, a row per semitone (the scale's rows lit): the played note thick,
@@ -2650,7 +2724,7 @@ function frame(now) {
   if (!bridge.juce) sim.tick(dt);
   drawReadouts();
   if (live.env !== shownEnv) { shownEnv = live.env; drawEnvelope(); }
-  const tableKey = `${table.frames.length}|${table.info?.name}|${table.info?.path}|${(live.pos || []).map(p => Math.round(p * 200)).join(',')}|${zoom}`;
+  const tableKey = `${table.frames.length}|${table.info?.name}|${table.info?.path}|${(live.pos || []).map(p => Math.round(p * 400)).join(',')}|${zoom}|${Math.round(bridge.value('source'))}|${bridge.value('sample_start').toFixed(3)}|${bridge.value('sample_loop')}`;
   if (tableKey !== shownTable) { shownTable = tableKey; drawTable(); }
   drawRoll();
   tabs.lights();
@@ -2673,6 +2747,7 @@ if (window.__JUCE__ && PLATE_VIEW) {  // no relays here: only the live state, an
 } else if (window.__JUCE__) bridge.connect(await import('./juce/index.js'));
 else {
   sim.start();
+  window.__simReady = true;
   window.__nodal = { bridge, locks, live, dice, presets };  // the browser preview only: for checking the page
   // ?demo=1 (browser only, for the README's picture): NOTES, two harmonies in A minor, and
   // five seconds already played so the pitch roll is full.

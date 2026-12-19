@@ -147,12 +147,17 @@ juce::WebBrowserComponent::Options NodalEditor::createOptions(Relays& relays) {
                            complete(juce::var());
                        })
                        .withNativeFunction("tableStep", [this](const juce::Array<juce::var>& args, auto complete) {
-                           processor_.stepTable(args.isEmpty() ? 1 : int(args[0]));
+                           const int delta = args.isEmpty() ? 1 : int(args[0]);
+                           if (processor_.usingSample()) processor_.stepSample(delta);
+                           else processor_.stepTable(delta);
                            sendTable();
                            complete(juce::var());
                        })
                        .withNativeFunction("tableLoadIndex", [this](const juce::Array<juce::var>& args, auto complete) {
-                           if (!args.isEmpty()) processor_.loadTableIndex(int(args[0]));
+                           if (!args.isEmpty()) {
+                               if (processor_.usingSample()) processor_.loadSampleIndex(int(args[0]));
+                               else processor_.loadTableIndex(int(args[0]));
+                           }
                            sendTable();
                            complete(juce::var());
                        })
@@ -238,7 +243,20 @@ juce::PropertiesFile::Options NodalEditor::settingsOptions() {
     return o;
 }
 
+int NodalEditor::sourceNow() const { return int(std::lround(processor_.apvts.getRawParameterValue("source")->load())); }
+
 void NodalEditor::chooseFolder() {
+    if (processor_.usingSample()) {
+        auto start = processor_.sampleFolder();
+        if (!start.isDirectory()) start = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory);
+        chooser_ = std::make_unique<juce::FileChooser>("Sample folder", start);
+        chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories, [this](const juce::FileChooser& fc) {
+            const auto folder = fc.getResult();
+            if (folder.isDirectory()) processor_.setSampleFolder(folder);
+            sendTable();
+        });
+        return;
+    }
     auto start = processor_.tableFolder();
     if (!start.isDirectory()) start = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory);
     chooser_ = std::make_unique<juce::FileChooser>("Wavetable folder", start);
@@ -250,6 +268,21 @@ void NodalEditor::chooseFolder() {
 }
 
 void NodalEditor::chooseFile() {
+    if (processor_.usingSample()) {
+        auto start = processor_.sampleFolder();
+        if (!start.isDirectory()) start = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory);
+        chooser_ = std::make_unique<juce::FileChooser>("Sample", start, "*.wav;*.aif;*.aiff;*.flac");
+        chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [this](const juce::FileChooser& fc) {
+            const auto file = fc.getResult();
+            if (file.existsAsFile()) {
+                juce::String error;
+                if (!processor_.loadSampleFile(file, error)) processor_.lastTableError = error;
+                else processor_.lastTableError.clear();
+            }
+            sendTable();
+        });
+        return;
+    }
     auto start = processor_.tableFolder();
     if (!start.isDirectory()) start = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory);
     chooser_ = std::make_unique<juce::FileChooser>("Wavetable", start, "*.wav;*.aif;*.aiff;*.flac");
@@ -266,12 +299,13 @@ void NodalEditor::chooseFile() {
 
 juce::var NodalEditor::tableList() const {
     auto* result = new juce::DynamicObject();
-    const auto folder = processor_.tableFolder();
+    const bool sample = processor_.usingSample();
+    const auto folder = sample ? processor_.sampleFolder() : processor_.tableFolder();
     result->setProperty("folder", folder.getFullPathName());
     juce::Array<juce::var> files;
-    for (const auto& f : processor_.tableFiles()) files.add(f.getRelativePathFrom(folder).replaceCharacter('\\', '/'));
+    for (const auto& f : sample ? processor_.sampleFiles() : processor_.tableFiles()) files.add(f.getRelativePathFrom(folder).replaceCharacter('\\', '/'));
     result->setProperty("files", files);
-    result->setProperty("current", processor_.tableFileIndex());
+    result->setProperty("current", sample ? processor_.sampleFileIndex() : processor_.tableFileIndex());
     return juce::var(result);
 }
 
@@ -280,6 +314,28 @@ void NodalEditor::sendTable() {
     const auto& t = processor_.currentTable();
     const bool user = processor_.usingUserTable();
     auto* info = new juce::DynamicObject();
+    if (processor_.usingSample()) {
+        // SPECTRAL / SAMPLE: the sample, its note, its loop, and its spectral frames.
+        const auto* sm = processor_.sample();
+        const auto folder = processor_.sampleFolder();
+        info->setProperty("name", sm != nullptr ? juce::String(sm->name) : juce::String("(no sample: FILE)"));
+        info->setProperty("source", "sample");
+        info->setProperty("folder", folder.getFileName());
+        info->setProperty("path", sm != nullptr ? juce::File(processor_.samplePath()).getRelativePathFrom(folder).replaceCharacter('\\', '/') : juce::String());
+        info->setProperty("index", processor_.sampleFileIndex());
+        info->setProperty("count", processor_.sampleFileCount());
+        if (sm != nullptr) {
+            auto* d = new juce::DynamicObject();
+            d->setProperty("root", sm->pitched ? double(nodal::hzToMidi(sm->rootHz)) : -1.0);
+            d->setProperty("seconds", double(sm->length) / double(sm->rate));
+            d->setProperty("loopA", double(sm->loopStartFraction()));
+            d->setProperty("loopB", double(sm->loopEndFraction()));
+            juce::Array<juce::var> ov;
+            for (const float v : sm->overview) ov.add(std::round(v * 1000.0f) / 1000.0f);
+            d->setProperty("overview", ov);
+            info->setProperty("sample", juce::var(d));
+        }
+    } else {
     info->setProperty("name", user && processor_.userTableName().isEmpty() ? juce::String("(no file)") : juce::String::fromUTF8(t.name.c_str()));
     info->setProperty("source", user ? "user" : "factory");
     const auto folder = processor_.tableFolder();
@@ -287,6 +343,7 @@ void NodalEditor::sendTable() {
     info->setProperty("path", user ? juce::File(processor_.userTablePath()).getRelativePathFrom(folder).replaceCharacter('\\', '/') : juce::String());
     info->setProperty("index", user ? processor_.tableFileIndex() : nodal::params::factoryOfChoice(int(std::lround(processor_.apvts.getRawParameterValue("table")->load()))));
     info->setProperty("count", user ? processor_.tableFiles().size() : nodal::FactoryTables::get().count());
+    }
     info->setProperty("frames", t.frames);
     info->setProperty("error", processor_.lastTableError);
     const int shown = std::min(64, t.frames);
@@ -301,6 +358,7 @@ void NodalEditor::sendTable() {
     webView_.emitEventIfBrowserIsVisible("nodal_table", juce::var(info));
     shownTableVersion_ = processor_.tableVersion.load();
     shownTableIndex_ = int(std::lround(processor_.apvts.getRawParameterValue("table")->load()));
+    shownSource_ = sourceNow();
 }
 
 // The DAW's label of every parameter whose value moved (all of them on request).
@@ -324,7 +382,7 @@ void NodalEditor::timerCallback() {
     if (!pageReady_) return;
     sendTexts(false);
     if (processor_.tableVersion.load() != shownTableVersion_ ||
-        int(std::lround(processor_.apvts.getRawParameterValue("table")->load())) != shownTableIndex_)
+        int(std::lround(processor_.apvts.getRawParameterValue("table")->load())) != shownTableIndex_ || sourceNow() != shownSource_)
         sendTable();
 
     const auto& r = processor_.engine.readout();

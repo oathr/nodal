@@ -96,6 +96,7 @@ inline const std::vector<std::string> kScales = [] {
     return list;
 }();
 inline const std::vector<std::string> kBreathModes = {"Flute", "Air", "Whisper", "Input"};
+inline const std::vector<std::string> kSources = {"Table", "Spectral", "Sample"};
 inline const std::vector<std::string> kKeys = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
 inline const std::vector<std::string> kVoices = {"1", "2", "3", "4", "5", "6", "7", "8"};
 inline const std::vector<std::string> kLatency = {"Aligned", "Live"};
@@ -175,6 +176,11 @@ inline const std::vector<Spec>& all() {
         {"track", "Track", Kind::Float, 0.5f, {}, bipolarPct},
         {"formant", "Formant", Kind::Float, 0.5f, {}, pct},
         {"formant_shift", "Formant Shift", Kind::Float, 0.5f, {}, [](float t) { return fmt("%+.1f st", formantShift(t)); }},
+        // SOURCE: the table, or a sample (SPECTRAL: as a wavetable along its time; SAMPLE: replayed)
+        {"source", "Source", Kind::Choice, 0.0f, kSources},
+        {"sample_start", "Sample Start", Kind::Float, 0.0f, {}, pct},
+        {"sample_scan", "Sample Scan", Kind::Float, 0.5f, {}, [](float t) { return t <= 0.0f ? std::string("frozen") : fmt("%.0f %%", 200.0f * t); }},
+        {"sample_loop", "Sample Loop", Kind::Bool, 1.0f},
         // UNISON
         {"voices", "Voices", Kind::Choice, 2.0f, kVoices},
         {"detune", "Detune", Kind::Float, tDetune(12.0f), {}, [](float t) { return fmt("%.1f ct", detuneCents(t)); }},
@@ -253,13 +259,15 @@ inline Settings toSettings(const float* v) {
                                       "mod2_source", "mod2_target", "mod2_rate", "mod2_amount", "delay_mix", "delay_time", "delay_sync",
                                       "delay_div", "delay_feedback", "delay_tone", "delay_pingpong", "reverb_mix", "reverb_size",
                                       "reverb_decay", "reverb_damp", "reverb_pre", "mode", "poly_sense",
-                                      "mod1_sync", "mod1_div", "mod2_sync", "mod2_div"};
+                                      "mod1_sync", "mod1_div", "mod2_sync", "mod2_div", "source", "sample_start", "sample_scan",
+                                      "sample_loop"};
     enum { Mix, Output, Latency, PitchMode, Transpose, Fine, Glide, Quantize, Key, FixedNote, Table, Position, Track, Formant, FormantShift,
            Voices, Detune, Spread, Width, Freeze, Release, Gate, Voiced, Sensitivity, Sub, Breath, Tone, Drive, BreathMode, RangeLow, RangeHigh,
            Steady, FilterType, FilterMode, FilterCutoff, FilterRes, FilterDrive, FilterKey, FilterEnv, InputGain, Compress, Tune,
            Articulation, Legato, Attack, Decay, Sustain, NoteRelease, Dynamics, Harm1, Harm2 = Harm1 + 4, Harm3 = Harm2 + 4,
            Mod1 = Harm3 + 4, Mod2 = Mod1 + 4, DelayMix = Mod2 + 4, DelayTime, DelaySync, DelayDiv, DelayFeedback, DelayTone,
-           DelayPingPong, ReverbMix, ReverbSize, ReverbDecay, ReverbDamp, ReverbPre, Mode, PolySense, Mod1Sync, Mod1Div, Mod2Sync, Mod2Div, Count };
+           DelayPingPong, ReverbMix, ReverbSize, ReverbDecay, ReverbDamp, ReverbPre, Mode, PolySense, Mod1Sync, Mod1Div, Mod2Sync, Mod2Div, Source, SampleStart, SampleScan,
+           SampleLoop, Count };
     static_assert(Count == sizeof(ids) / sizeof(ids[0]));
     static const auto at = [] {
         std::vector<int> map;
@@ -351,6 +359,10 @@ inline Settings toSettings(const float* v) {
     s.reverbPreS = 0.2f * f(ReverbPre);
     s.poly = c(Mode) == 1;
     s.polySense = f(PolySense);
+    s.source = c(Source);
+    s.sampleStart = f(SampleStart);
+    s.sampleScan = 2.0f * f(SampleScan);
+    s.sampleLoop = c(SampleLoop) != 0;
     return s;
 }
 

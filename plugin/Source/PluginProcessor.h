@@ -63,6 +63,21 @@ public:
     juce::String userTableName() const { return userTable_ ? juce::String(userTable_->name) : juce::String(); }
     juce::String userTablePath() const { return userPath_; }
     std::atomic<int> tableVersion{0};  // bumped on every table change (the editor redraws)
+
+    // --- Sample (SOURCE: SPECTRAL / SAMPLE) -----------------------------------------
+    // One sound file (30 s at most), analysed on load (nodal/sample.h); its folder is the
+    // browsing list of the arrows. Message thread.
+    bool loadSampleFile(const juce::File& file, juce::String& error);
+    void setSampleFolder(const juce::File& folder);
+    void stepSample(int delta);
+    bool usingSample() const;  // SOURCE is SPECTRAL or SAMPLE
+    const nodal::Sample* sample() const { return sample_.get(); }
+    juce::String samplePath() const { return samplePath_; }
+    juce::File sampleFolder() const { return sampleFolder_; }
+    int sampleFileIndex() const;
+    int sampleFileCount() const { return sampleFiles_.size(); }
+    const juce::Array<juce::File>& sampleFiles() const { return sampleFiles_; }
+    void loadSampleIndex(int index);
     juce::String lastTableError;
 
     double editorScale = 0.0;  // the window's zoom, saved with the project (0 = not set)
@@ -93,6 +108,16 @@ private:
     juce::File folder_;
     juce::Array<juce::File> files_;
     juce::AudioFormatManager formats_;
+
+    void installSample(std::unique_ptr<nodal::Sample> sample, std::vector<float> raw, float rate, const juce::String& path);
+    void rescanSampleFolder();
+    std::unique_ptr<nodal::Sample> sample_;
+    std::vector<std::unique_ptr<nodal::Sample>> retiredSamples_;
+    std::vector<float> sampleRaw_;  // the file as read (mono), saved in the session
+    float sampleRawRate_ = 48000.0f;
+    juce::String samplePath_;
+    juce::File sampleFolder_;
+    juce::Array<juce::File> sampleFiles_;
 
     JUCE_DECLARE_WEAK_REFERENCEABLE(NodalProcessor)
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(NodalProcessor)

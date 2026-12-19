@@ -20,7 +20,7 @@ juce::String groupOf(const std::string& id) {
         {{"mod1_source", "mod1_target", "mod1_rate", "mod1_amount", "mod1_sync", "mod1_div", "mod2_source", "mod2_target", "mod2_rate", "mod2_amount", "mod2_sync", "mod2_div"}, "MOD"},
         {{"delay_mix", "delay_time", "delay_sync", "delay_div", "delay_feedback", "delay_tone", "delay_pingpong"}, "DELAY"},
         {{"reverb_mix", "reverb_size", "reverb_decay", "reverb_damp", "reverb_pre"}, "REVERB"},
-        {{"table", "position", "track", "formant", "formant_shift"}, "TABLE"},
+        {{"table", "position", "track", "formant", "formant_shift", "source", "sample_start", "sample_scan", "sample_loop"}, "TABLE"},
         {{"voices", "detune", "spread", "width"}, "UNISON"},
         {{"filter_type", "filter_mode", "filter_cutoff", "filter_res", "filter_drive", "filter_key", "filter_env"}, "FILTER"},
         {{"release", "gate", "voiced", "sensitivity", "steady"}, "DYNAMICS"},
@@ -118,6 +118,7 @@ NodalProcessor::NodalProcessor()
         }
     formats_.registerBasicFormats();
     folder_ = juce::File(juce::PropertiesFile(globalSettings()).getValue("tableFolder"));
+    sampleFolder_ = juce::File(juce::PropertiesFile(globalSettings()).getValue("sampleFolder"));
     // LOCK: a new instance starts with the locks last chosen anywhere.
     setLocksFromText(juce::PropertiesFile(globalSettings()).getValue("locks"));
     applyPreset(0);
@@ -126,6 +127,7 @@ NodalProcessor::NodalProcessor()
 NodalProcessor::~NodalProcessor() {
     cancelPendingUpdate();
     engine.setUserTable(nullptr);
+    engine.setSample(nullptr);
 }
 
 bool NodalProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const {
@@ -275,6 +277,7 @@ void NodalProcessor::resetAll() {
 bool NodalProcessor::usingUserTable() const { return int(std::lround(apvts.getRawParameterValue("table")->load())) == userTableIndex(); }
 
 const nodal::Wavetable& NodalProcessor::currentTable() const {
+    if (usingSample() && sample_ != nullptr && sample_->spectral != nullptr) return *sample_->spectral;
     const int index = int(std::lround(apvts.getRawParameterValue("table")->load()));
     if (index == userTableIndex()) return userTable_ ? *userTable_ : nodal::FactoryTables::get().table(0);
     return nodal::FactoryTables::get().table(nodal::params::factoryOfChoice(index));
@@ -415,6 +418,104 @@ void NodalProcessor::stepTable(int delta) {
     ++tableVersion;
 }
 
+// --- Sample -------------------------------------------------------------------------
+
+bool NodalProcessor::usingSample() const { return int(std::lround(apvts.getRawParameterValue("source")->load())) != 0; }
+
+bool NodalProcessor::loadSampleFile(const juce::File& file, juce::String& error) {
+    std::unique_ptr<juce::AudioFormatReader> reader(formats_.createReaderFor(file));
+    if (reader == nullptr) return error = "cannot read " + file.getFileName(), false;
+    const float rate = float(reader->sampleRate);
+    const int64_t length = std::min<int64_t>(reader->lengthInSamples, int64_t(nodal::Sample::kMaxSeconds * rate));
+    if (length < 64) return error = file.getFileName() + " is empty", false;
+    juce::AudioBuffer<float> buffer(int(std::max(1u, reader->numChannels)), int(length));
+    reader->read(&buffer, 0, int(length), 0, true, true);
+    std::vector<float> mono(size_t(length), 0.0f);
+    const float g = 1.0f / float(buffer.getNumChannels());
+    for (int c = 0; c < buffer.getNumChannels(); ++c)
+        for (int i = 0; i < int(length); ++i) mono[size_t(i)] += buffer.getSample(c, i) * g;
+    auto sample = nodal::Sample::analyse(mono, rate, file.getFileNameWithoutExtension().toStdString());
+    if (sample == nullptr) return error = file.getFileName() + " is silent or too short", false;
+    installSample(std::move(sample), std::move(mono), rate, file.getFullPathName());
+    if (sampleFolder_ == juce::File() || !file.isAChildOf(sampleFolder_)) {
+        sampleFolder_ = file.getParentDirectory();
+        sampleFiles_.clear();
+    }
+    if (sampleFiles_.isEmpty()) rescanSampleFolder();
+    if (!usingSample())  // a sample loaded with the TABLE source: played as it is
+        if (auto* p = apvts.getParameter("source")) p->setValueNotifyingHost(p->convertTo0to1(2.0f));
+    ++tableVersion;
+    return true;
+}
+
+void NodalProcessor::installSample(std::unique_ptr<nodal::Sample> sample, std::vector<float> raw, float rate, const juce::String& path) {
+    engine.setSample(sample.get());
+    if (sample_ != nullptr) retiredSamples_.push_back(std::move(sample_));
+    while (retiredSamples_.size() > 4) retiredSamples_.erase(retiredSamples_.begin());
+    sample_ = std::move(sample);
+    sampleRaw_ = std::move(raw);
+    sampleRawRate_ = rate;
+    samplePath_ = path;
+}
+
+void NodalProcessor::rescanSampleFolder() {
+    sampleFiles_.clear();
+    if (!sampleFolder_.isDirectory()) return;
+    auto found = sampleFolder_.findChildFiles(juce::File::findFiles, true, "*.wav;*.aif;*.aiff;*.flac");
+    struct ByPath {
+        juce::File root;
+        int compareElements(const juce::File& a, const juce::File& b) const {
+            return a.getRelativePathFrom(root).compareNatural(b.getRelativePathFrom(root));
+        }
+    } order{sampleFolder_};
+    found.sort(order);
+    for (int i = 0; i < std::min(found.size(), 20000); ++i) sampleFiles_.add(found[i]);
+    juce::PropertiesFile settings(globalSettings());
+    settings.setValue("sampleFolder", sampleFolder_.getFullPathName());
+    settings.saveIfNeeded();
+}
+
+void NodalProcessor::setSampleFolder(const juce::File& folder) {
+    sampleFolder_ = folder;
+    rescanSampleFolder();
+    for (int i = 0; i < std::min(sampleFiles_.size(), 32); ++i) {
+        juce::String error;
+        if (loadSampleFile(sampleFiles_[i], error)) {
+            lastTableError.clear();
+            break;
+        }
+        lastTableError = error;
+    }
+    ++tableVersion;
+}
+
+void NodalProcessor::loadSampleIndex(int index) {
+    if (sampleFiles_.isEmpty()) rescanSampleFolder();
+    if (sampleFiles_.isEmpty()) return;
+    juce::String error;
+    const int i = std::clamp(index, 0, sampleFiles_.size() - 1);
+    if (loadSampleFile(sampleFiles_[i], error)) lastTableError.clear();
+    else lastTableError = error;
+}
+
+int NodalProcessor::sampleFileIndex() const { return samplePath_.isEmpty() ? -1 : sampleFiles_.indexOf(juce::File(samplePath_)); }
+
+void NodalProcessor::stepSample(int delta) {
+    if (sampleFiles_.isEmpty()) rescanSampleFolder();
+    const int n = sampleFiles_.size();
+    if (n == 0) return;
+    const int at = sampleFileIndex();
+    int next = at < 0 ? (delta > 0 ? 0 : n - 1) : ((at + delta) % n + n) % n;
+    for (int tries = 0; tries < std::min(n, 32); ++tries, next = ((next + delta) % n + n) % n) {
+        juce::String error;
+        if (loadSampleFile(sampleFiles_[next], error)) {
+            lastTableError.clear();
+            return;
+        }
+        lastTableError = error;
+    }
+}
+
 // --- State ----------------------------------------------------------------------------
 // Parameters, the current preset, the window's zoom, and the user table itself (16-bit, so
 // a session opens anywhere, even without the file), with its path and browsing folder.
@@ -437,6 +538,20 @@ void NodalProcessor::getStateInformation(juce::MemoryBlock& destData) {
         t.setProperty("name", juce::String(userTable_->name), nullptr);
         t.setProperty("path", userPath_, nullptr);
         t.setProperty("frameSize", userFrameSize_, nullptr);
+        t.setProperty("data", pcm.toBase64Encoding(), nullptr);
+        state.addChild(t, -1, nullptr);
+    }
+    state.removeChild(state.getChildWithName("SAMPLE"), nullptr);
+    if (sample_ != nullptr && !sampleRaw_.empty()) {
+        float peak = 1.0e-9f;
+        for (const float s : sampleRaw_) peak = std::max(peak, std::abs(s));
+        juce::MemoryBlock pcm(sampleRaw_.size() * 2);
+        auto* out = static_cast<int16_t*>(pcm.getData());
+        for (size_t i = 0; i < sampleRaw_.size(); ++i) out[i] = int16_t(std::lround(sampleRaw_[i] / peak * 32767.0f));
+        juce::ValueTree t("SAMPLE");
+        t.setProperty("name", juce::String(sample_->name), nullptr);
+        t.setProperty("path", samplePath_, nullptr);
+        t.setProperty("rate", sampleRawRate_, nullptr);
         t.setProperty("data", pcm.toBase64Encoding(), nullptr);
         state.addChild(t, -1, nullptr);
     }
@@ -469,6 +584,22 @@ void NodalProcessor::setStateInformation(const void* data, int sizeInBytes) {
         }
     }
     state.removeChild(t, nullptr);
+    const auto st = state.getChildWithName("SAMPLE");
+    if (st.isValid()) {
+        juce::MemoryBlock pcm;
+        if (pcm.fromBase64Encoding(st.getProperty("data").toString()) && pcm.getSize() >= 128) {
+            const size_t n = pcm.getSize() / 2;
+            const auto* in = static_cast<const int16_t*>(pcm.getData());
+            std::vector<float> raw(n);
+            for (size_t i = 0; i < n; ++i) raw[i] = float(in[i]) / 32767.0f;
+            const float rate = float(double(st.getProperty("rate", 48000.0)));
+            auto sample = nodal::Sample::analyse(raw, rate, st.getProperty("name").toString().toStdString());
+            if (sample != nullptr) installSample(std::move(sample), std::move(raw), rate, st.getProperty("path").toString());
+            const auto path = juce::File(samplePath_);
+            if (samplePath_.isNotEmpty() && path.getParentDirectory().isDirectory()) sampleFolder_ = path.getParentDirectory(), sampleFiles_.clear();
+        }
+    }
+    state.removeChild(st, nullptr);
     apvts.replaceState(state);
     ++tableVersion;
     juce::MessageManager::callAsync([safe = juce::WeakReference<NodalProcessor>(this)] {

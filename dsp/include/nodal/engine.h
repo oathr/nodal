@@ -6,6 +6,7 @@
 #include "filter.h"
 #include "fx.h"
 #include "poly.h"
+#include "sample.h"
 #include "wavetable.h"
 
 namespace nodal {
@@ -97,6 +98,7 @@ inline std::array<int, 12> scaleDegrees(int s) {
 // airy hiss), AIR (bright hiss, a breathy voice), WHISPER (the input's vowels without its
 // tilt), INPUT (the input's own spectrum, tilt included: the darkest).
 enum class BreathMode { Flute = 0, Air, Whisper, Input };
+enum class Source { Table = 0, Spectral, Sample };
 
 // MOD sources and destinations.
 enum class ModSource { Off = 0, Sine, Triangle, Saw, Square, Random, NoteEnv, Level, Brightness };
@@ -154,6 +156,11 @@ struct Settings {
     float sub = 0.0f, breath = 0.15f, toneHz = 0.0f, drive = 0.0f;
     float subT = 0.0f, toneT = 1.0f;  // SUB and TONE in their controls' travel (for MOD)
     int breathMode = 0;  // BreathMode
+    // SOURCE (Source): the table, or the loaded sample (SPECTRAL / SAMPLE, see sample.h).
+    int source = 0;
+    float sampleStart = 0.0f;  // where each note starts in the sample, 0..1
+    float sampleScan = 1.0f;   // SPECTRAL: the timbre's speed through the sample (1 = its own)
+    bool sampleLoop = true;
     // FILTER: model (Filter::Model, 0 = off), response, cutoff, resonance, drive; KEY 0..1:
     // the cutoff follows the synth's note (1: it moves with it, relative to C4); ENV -1..1:
     // the playing's level opens (+) or closes (-) the filter, up to 5 octaves.
@@ -270,7 +277,9 @@ public:
         filterModelNow_ = -1;
         delayFx_.reset();
         reverbFx_.reset();
-        onsetFast_ = onsetSlow_ = 0.0f;
+        onsetFast_ = onsetSlow_ = onsetPeakAvg_ = 0.0f;
+        sinceSampleAttack_ = 1 << 30;
+        sampleAttack_ = false;
         sinceOnset_ = 1 << 30;
         onset_ = false;
         pendingHops_ = changeHops_ = quietHops_ = 0;
@@ -310,7 +319,10 @@ public:
     // that hop, so the caller keeps the previous table alive a little longer (see the
     // processor's retired list) and the swap needs no lock and no dropout.
     void setUserTable(const Wavetable* t) { user_.store(t, std::memory_order_release); }
+    // The sample (SPECTRAL / SAMPLE): swapped like the user table (the caller keeps the old one alive).
+    void setSample(const Sample* s) { sample_.store(s, std::memory_order_release); }
     const Wavetable& table() const {
+        if (settings_.source != int(Source::Table) && sampleNow_ != nullptr && sampleNow_->spectral != nullptr) return *sampleNow_->spectral;
         const auto& factory = FactoryTables::get();
         if (settings_.table >= factory.count()) {
             const Wavetable* user = user_.load(std::memory_order_acquire);
@@ -337,6 +349,10 @@ public:
         const bool compress = s.compress > 1.001f;
         const bool fxDelay = s.delayMix > 0.0f || delayMixT_ > 0.0f || !delayFx_.idle();
         const bool fxReverb = s.reverbMix > 0.0f || reverbMixT_ > 0.0f || !reverbFx_.idle();
+        sampleNow_ = sample_.load(std::memory_order_acquire);
+        const Sample* sm = s.source == int(Source::Sample) ? sampleNow_ : nullptr;  // SAMPLE: the voices read it
+        const bool smLoop = s.sampleLoop;
+        const double smStep = sm != nullptr ? double(sm->rate) / double(sm->rootHz) : 0.0;  // its samples per cycle of the voice
         blockSample_ = 0;
         for (int n = 0; n < numSamples; ++n, ++blockSample_) {
             const float inL = left[n], inR = right[n];
@@ -371,6 +387,11 @@ public:
             // Attacks: a fast envelope jumping 7 dB over a slow one, loud enough, 60 ms apart.
             onsetFast_ += (a > onsetFast_ ? onsetFastAttack_ : onsetFastRelease_) * (a - onsetFast_);
             onsetSlow_ += onsetSlowCoef_ * (a - onsetSlow_);
+            // SAMPLE / SPECTRAL in FOLLOW: the sample starts again on an attack of the peaks over their own
+            // 40 ms average (+4 dB). Against the average of the signal, a spiky voice would be one every 60 ms.
+            onsetPeakAvg_ += onsetSlowCoef_ * (onsetFast_ - onsetPeakAvg_);
+            if (++sinceSampleAttack_ > onsetHoldoff_ && onsetFast_ > 1.6f * onsetPeakAvg_ + 1.0e-5f && onsetFast_ > gateLin_)
+                sampleAttack_ = true, sinceSampleAttack_ = 0;
             if (++sinceOnset_ > onsetHoldoff_ && onsetFast_ > 2.2f * onsetSlow_ + 1.0e-5f && onsetFast_ > gateLin_) {
                 if (!onset_ && notes) {
                     Layer& held = layers_[size_t(current_)];
@@ -422,6 +443,17 @@ public:
                 }
                 float l = 0.0f, r = 0.0f;
                 if (amp > 1.0e-7f) {
+                    if (sm != nullptr) {
+                        for (int v = 0; v < layer.count; ++v) {
+                            Voice& vo = layer.voices[size_t(v)];
+                            const float inc = vo.incStart + (vo.incEnd - vo.incStart) * w;
+                            const float g = vo.gainStart + (vo.gainEnd - vo.gainStart) * w;
+                            const float sample = readSample(vo, *sm, double(inc) * smStep, smLoop) * g;
+                            l += sample * vo.panL;
+                            r += sample * vo.panR;
+                            vo.advance(inc);
+                        }
+                    } else
                     for (int v = 0; v < layer.count; ++v) {
                         Voice& vo = layer.voices[size_t(v)];
                         const float x = float(vo.phase) * float(kCycle);
@@ -437,10 +469,12 @@ public:
                         r += sample * vo.panR;
                         vo.advance(vo.incStart + (vo.incEnd - vo.incStart) * w);
                     }
-                } else {  // silent: keep the oscillators turning, skip the reading
+                } else {  // silent: keep the oscillators (and the sample) turning, skip the reading
                     for (int v = 0; v < layer.count; ++v) {
                         Voice& vo = layer.voices[size_t(v)];
-                        vo.advance(vo.incStart + (vo.incEnd - vo.incStart) * w);
+                        const float inc = vo.incStart + (vo.incEnd - vo.incStart) * w;
+                        if (sm != nullptr) advanceSample(vo, *sm, double(inc) * smStep, smLoop);
+                        vo.advance(inc);
                     }
                 }
                 synthL += l * amp;
@@ -554,10 +588,13 @@ private:
         float gainStart = 0.0f, gainEnd = 0.0f;
         float midi = 60.0f, pos = 0.25f, panL = 1.0f, panR = 1.0f;
         int quantised = -1000, octave = 0;
+        double samplePos = 0.0, oldPos = 0.0;  // SAMPLE: where it reads, and where it read before a restart
+        int fadeLeft = 0;                      // SAMPLE: samples left of that crossfade
         void reset() {
             a.fill(0.0f);
             b.fill(0.0f);
             started = false;
+            fadeLeft = 0;
         }
         const float* current() const { return aIsCurrent ? a.data() : b.data(); }
         const float* previous() const { return aIsCurrent ? b.data() : a.data(); }
@@ -581,6 +618,8 @@ private:
         int age = 0, count = 0, unison = 1;
         int key = -1;                         // POLY: its key (MIDI), -1 in MONO
         float levelStart = 0.0f, levelEnd = 0.0f;  // POLY: its own level, ramped over the hop
+        bool restart = false;                 // SAMPLE / SPECTRAL: an attack, the sample starts again
+        float scan = 0.0f, scanDir = 1.0f;    // SPECTRAL: where the note is in the sample (0..1)
     };
 
     struct Svf {  // TPT state-variable low-pass
@@ -692,6 +731,7 @@ private:
         l.velocity = velocity;
         l.noteMidi = midi;
         l.age = 0;
+        l.restart = true;
         readout_.notes.store(readout_.notes.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
     }
 
@@ -807,6 +847,7 @@ private:
             l.velocity = k.level;
             l.levelEnd = k.level;
             l.age = 0;
+            l.restart = true;
             readout_.notes.store(readout_.notes.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
         }
         // The lowest note sounding leads (SUB, the filter's KEY, the breath, the readout).
@@ -964,9 +1005,12 @@ private:
                 current_ = 0;
                 l0.live = l0.on = true;
                 l0.glide = false;
+                l0.restart = true;
             }
+            if (sampleAttack_) l0.restart = true;  // FOLLOW: an attack starts the sample again
             onset_ = false;
         }
+        sampleAttack_ = false;
         readout_.inputDb.store(gainToDb(std::max(inPeak_, 1.0e-6f)), std::memory_order_relaxed);
         inPeak_ = 0.0f;
 
@@ -984,6 +1028,7 @@ private:
         const float posCoef = smoothingCoef(0.03f, hopsPerSecond);
         static constexpr float kPan[kMaxVoices] = {-1.0f, 1.0f, -0.3f, 0.45f, -0.7f, 0.8f, 0.1f, -0.5f};
         const Wavetable& t = table();
+        const Sample* smHop = s.source != int(Source::Table) ? sampleNow_ : nullptr;
         const float detune = std::max(0.0f, s.detuneCents + modDetune_);
 
         const float polyDetune = (1.0f - std::clamp(s.tune, 0.0f, 1.0f)) * poly_.tuningCents() * 0.01f;  // TUNE < 1: the instrument's own tuning
@@ -1002,9 +1047,24 @@ private:
                 layer.unison = unison;
             }
             lastBuilt_ = {};
+            // SPECTRAL: the note's place in the sample, at the sample's speed (x SCAN); with LOOP it
+            // goes back and forth through the loop.
+            if (smHop != nullptr) {
+                if (layer.restart) {
+                    layer.scan = s.sampleStart;
+                    layer.scanDir = 1.0f;
+                } else if (s.source == int(Source::Spectral)) {
+                    layer.scan += layer.scanDir * s.sampleScan * float(hop_) / sampleRate_ * smHop->rate / float(std::max(1, smHop->length));
+                    const float a = smHop->loopStartFraction(), b = smHop->loopEndFraction();
+                    if (!s.sampleLoop) layer.scan = std::min(layer.scan, 1.0f);
+                    else if (layer.scanDir > 0.0f && layer.scan > b) layer.scan = std::max(a, 2.0f * b - layer.scan), layer.scanDir = -1.0f;
+                    else if (layer.scanDir < 0.0f && layer.scan < a) layer.scan = std::min(b, 2.0f * a - layer.scan), layer.scanDir = 1.0f;
+                }
+            }
             // A note releasing under a newer one keeps its pitch and its last cycle: it must not
             // follow the new note.
             if (notes && li != current_) {
+                layer.restart = false;
                 for (int v = 0; v < layer.count; ++v) {
                     Voice& vo = layer.voices[size_t(v)];
                     vo.incStart = vo.incEnd;
@@ -1053,6 +1113,18 @@ private:
 
                 // Table position: the knob, the input's brightness (TRACK), the unison spread.
                 float pos = s.position + s.track * (frame.brightness - 0.5f) + 0.5f * std::clamp(s.wtSpread + modSpread_, 0.0f, 1.0f) * spread + modPosition_;
+                if (smHop != nullptr && s.source == int(Source::Spectral))  // SPECTRAL: the note's time in the sample
+                    pos = layer.scan + 0.5f * std::clamp(s.wtSpread + modSpread_, 0.0f, 1.0f) * spread * 0.2f + modPosition_;
+                if (smHop != nullptr && s.source == int(Source::Sample)) {
+                    // SAMPLE: an attack starts it again from START, the old reading fading out (no click).
+                    if (layer.restart || !vo.started) {
+                        const int end = s.sampleLoop ? smHop->loopEnd : smHop->length;
+                        if (vo.started) vo.oldPos = vo.samplePos, vo.fadeLeft = kSampleFade;
+                        else vo.fadeLeft = 0;
+                        vo.samplePos = double(std::clamp(s.sampleStart, 0.0f, 1.0f)) * double(std::max(0, end - 1));
+                    }
+                    pos = float(vo.samplePos / double(std::max(1, smHop->length)));  // the timbre there (the plate, the drawing)
+                }
                 pos = std::clamp(pos, 0.0f, 1.0f);
                 vo.pos = vo.started ? vo.pos + posCoef * (pos - vo.pos) : pos;
 
@@ -1071,6 +1143,7 @@ private:
                 }
             }
             layer.glide = false;
+            layer.restart = false;
         }
 
         if (s.breath > 0.0f || modBreath_ > 0.0f) addNoise(lead);
@@ -1106,6 +1179,26 @@ private:
             readout_.groupGain[size_t(gi)].store(on ? gain * (notes || poly ? shown.env.value : 1.0f) : 0.0f, std::memory_order_relaxed);
         }
         for (int i = 0; i < kEnvPoints; ++i) readout_.env[size_t(i)].store(lead.env[size_t(i)], std::memory_order_relaxed);
+    }
+
+    // SAMPLE: one voice's sample, `step` of its samples per output sample.
+    static constexpr int kSampleFade = 256;
+    static void advanceSample(Voice& vo, const Sample& sm, double step, bool loop) {
+        vo.samplePos += step;
+        if (loop && sm.loopEnd > sm.loopStart && vo.samplePos >= double(sm.loopEnd)) vo.samplePos -= double(sm.loopEnd - sm.loopStart);
+        else if (vo.samplePos > double(sm.length + 4)) vo.samplePos = double(sm.length + 4);  // over: silent
+        if (vo.fadeLeft > 0) {
+            vo.oldPos += step;
+            if (loop && sm.loopEnd > sm.loopStart && vo.oldPos >= double(sm.loopEnd)) vo.oldPos -= double(sm.loopEnd - sm.loopStart);
+            --vo.fadeLeft;
+        }
+    }
+    static float readSample(Voice& vo, const Sample& sm, double step, bool loop) {
+        const int m = Sample::mipFor(step);
+        float x = sm.read(m, vo.samplePos, loop);
+        if (vo.fadeLeft > 0) x += float(vo.fadeLeft) * (1.0f / float(kSampleFade)) * (sm.read(m, vo.oldPos, loop) - x);
+        advanceSample(vo, sm, step, loop);
+        return x;
     }
 
     // One voice's cycle for the next hop: the table's frames at its position (spectral
@@ -1228,6 +1321,8 @@ private:
     Settings settings_;
     Analyzer analyzer_;
     std::atomic<const Wavetable*> user_{nullptr};
+    std::atomic<const Sample*> sample_{nullptr};
+    const Sample* sampleNow_ = nullptr;  // read once per block
     float sampleRate_ = 48000.0f, invHop_ = 1.0f / 256.0f;
     int hop_ = 256, hopPos_ = 0;
     bool needsFirstHop_ = true, frozen_ = false;
@@ -1252,6 +1347,12 @@ private:
     float toneG_ = 1.0f, toneK_ = 1.4142f, driveIn_ = 1.0f, driveOut_ = 1.0f;
     float mixNow_ = 1.0f, outNow_ = 1.0f, outLevel_ = 0.0f, bpm_ = 120.0f;
     // Attacks.
+
+
+
+    float onsetPeakAvg_ = 0.0f;
+    int sinceSampleAttack_ = 1 << 30;
+    bool sampleAttack_ = false;
     float onsetFast_ = 0.0f, onsetSlow_ = 0.0f, onsetFastAttack_ = 0.1f, onsetFastRelease_ = 0.01f, onsetSlowCoef_ = 0.001f;
     float duckCoef_ = 0.001f;
     int sinceOnset_ = 1 << 30, onsetHoldoff_ = 2880, pendingHops_ = 0, changeHops_ = 0, quietHops_ = 0;

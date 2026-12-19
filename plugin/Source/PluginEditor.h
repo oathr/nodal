@@ -46,7 +46,8 @@ private:
     std::unique_ptr<PlateWindow> plateWindow_;
 
     std::vector<float> shownValues_;
-    int shownTableVersion_ = -1, shownTableIndex_ = -1, ticks_ = 0;
+    int shownTableVersion_ = -1, shownTableIndex_ = -1, shownSource_ = -1, ticks_ = 0;
+    int sourceNow() const;
     bool pageReady_ = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(NodalEditor)

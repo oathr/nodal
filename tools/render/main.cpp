@@ -806,12 +806,31 @@ int polyTrack(const std::string& inPath, const std::string& truthPath, bool verb
     return 0;
 }
 
+// --sample file.wav: the SPECTRAL / SAMPLE source (its note and loop printed).
+std::unique_ptr<Sample> gSample;
+bool loadSample(const std::string& path) {
+    Stereo a;
+    std::string error;
+    if (!readWav(path, a, error)) return std::printf("%s\n", error.c_str()), false;
+    std::vector<float> mono(a.size());
+    for (size_t i = 0; i < a.size(); ++i) mono[i] = 0.5f * (a.left[i] + a.right[i]);
+    const auto t0 = std::chrono::steady_clock::now();
+    gSample = Sample::analyse(mono, a.sampleRate, path);
+    const double ms = 1000.0 * std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    if (!gSample) return std::printf("sample: nothing in %s\n", path.c_str()), false;
+    std::fprintf(stderr, "sample: %.2f s, %s %.2f (MIDI), loop %.2f-%.2f, %d spectral frames, analysed in %.0f ms\n", double(gSample->length) / a.sampleRate,
+                 gSample->pitched ? "note" : "unpitched", double(hzToMidi(gSample->rootHz)), double(gSample->loopStartFraction()),
+                 double(gSample->loopEndFraction()), gSample->spectral->frames, ms);
+    return true;
+}
+
 int renderFile(const std::string& inPath, const std::string& outPath, const Setup& setup) {
     Stereo audio;
     std::string error;
     if (!readWav(inPath, audio, error)) return std::printf("%s\n", error.c_str()), 1;
     Engine e;
     e.prepare(audio.sampleRate);
+    e.setSample(gSample.get());
     e.setSettings(setup.settings());
     const size_t length = audio.size();
     audio.left.resize(length + size_t(audio.sampleRate)), audio.right.resize(length + size_t(audio.sampleRate));  // 1 s of tail
@@ -928,6 +947,9 @@ int main(int argc, char** argv) {
     Setup setup(0);
     for (int i = 3; i + 1 < argc; i += 2) {
         if (!std::strcmp(argv[i], "--preset")) setup = Setup(std::atoi(argv[i + 1]));
+        else if (!std::strcmp(argv[i], "--sample")) {
+            if (!loadSample(argv[i + 1])) return 1;
+        }
         else if (!std::strcmp(argv[i], "--set")) {
             const std::string kv = argv[i + 1];
             const auto eq = kv.find('=');
