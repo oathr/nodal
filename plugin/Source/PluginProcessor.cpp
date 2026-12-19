@@ -193,6 +193,7 @@ void NodalProcessor::applyPreset(int index) {
     if (index < 0 || index >= int(list.size())) return;
     const auto values = nodal::presets::valuesOf(list[size_t(index)]);
     setValues(values);
+    sampleOwnLoop();  // a preset knows no file: the loaded one keeps its own loop
     currentPreset_ = index;
     ++tableVersion;
     juce::MessageManager::callAsync([safe = juce::WeakReference<NodalProcessor>(this)] {
@@ -216,6 +217,7 @@ void NodalProcessor::setValues(const std::vector<float>& values) {
 // --- LOCK and the DICE (Dice.h) ---------------------------------------------------------
 
 bool NodalProcessor::isLockedId(const std::string& id) const {
+    if (locks_.count(id) != 0) return true;
     for (const auto& g : nodal::dice::lockGroups())
         if (locks_.count(g.key) != 0)
             for (const auto& i : g.ids)
@@ -223,12 +225,31 @@ bool NodalProcessor::isLockedId(const std::string& id) const {
     return false;
 }
 
+// A group's key, or a control's id (a control in a group stands for its group).
+static std::string lockKeyOf(const juce::String& key) {
+    for (const auto& g : nodal::dice::lockGroups()) {
+        if (key == g.key) return g.key;
+        for (const auto& id : g.ids)
+            if (key == juce::String(id)) return g.key;
+    }
+    return nodal::params::indexOf(key.toStdString().c_str()) >= 0 ? key.toStdString() : std::string();
+}
+
+std::vector<std::string> NodalProcessor::lockedSingles() const {
+    std::vector<std::string> out;
+    for (const auto& k : locks_) {
+        bool group = false;
+        for (const auto& g : nodal::dice::lockGroups()) group = group || k == g.key;
+        if (!group) out.push_back(k);
+    }
+    return out;
+}
+
 void NodalProcessor::setLock(const juce::String& key, bool on) {
-    for (const auto& g : nodal::dice::lockGroups())
-        if (key == g.key) {
-            if (on) locks_.insert(g.key);
-            else locks_.erase(g.key);
-        }
+    const std::string k = lockKeyOf(key);
+    if (k.empty()) return;
+    if (on) locks_.insert(k);
+    else locks_.erase(k);
     juce::PropertiesFile settings(globalSettings());
     settings.setValue("locks", locksText());
     settings.saveIfNeeded();
@@ -242,9 +263,10 @@ juce::String NodalProcessor::locksText() const {
 
 void NodalProcessor::setLocksFromText(const juce::String& text) {
     locks_.clear();
-    for (const auto& k : juce::StringArray::fromTokens(text, ",", ""))
-        for (const auto& g : nodal::dice::lockGroups())
-            if (k.trim() == g.key) locks_.insert(g.key);
+    for (const auto& k : juce::StringArray::fromTokens(text, ",", "")) {
+        const std::string key = lockKeyOf(k.trim());
+        if (!key.empty()) locks_.insert(key);
+    }
 }
 
 void NodalProcessor::rollDice() {
@@ -252,13 +274,38 @@ void NodalProcessor::rollDice() {
     std::vector<float> current(specs.size());
     for (size_t i = 0; i < specs.size(); ++i) current[i] = apvts.getRawParameterValue(specs[i].id.c_str())->load();
     std::mt19937 rng(std::random_device{}() ^ uint32_t(juce::Time::getHighResolutionTicks()));
-    setValues(nodal::dice::roll(current, rng));
+    const auto rolled = nodal::dice::roll(current, rng);
+    setValues(rolled);
     currentPreset_ = kDicePreset;
     ++diceRolls_;
+    diceShown_ = diceRolls_;
+    diceHistory_.push_back({diceRolls_, rolled});
+    if (diceHistory_.size() > 3) diceHistory_.erase(diceHistory_.begin());
     ++tableVersion;
     juce::MessageManager::callAsync([safe = juce::WeakReference<NodalProcessor>(this)] {
         if (safe != nullptr && safe->onPresetChanged) safe->onPresetChanged();
     });
+}
+
+bool NodalProcessor::recallDice(int number) {
+    for (const auto& r : diceHistory_)
+        if (r.number == number) {
+            setValues(r.values);
+            currentPreset_ = kDicePreset;
+            diceShown_ = number;
+            ++tableVersion;
+            juce::MessageManager::callAsync([safe = juce::WeakReference<NodalProcessor>(this)] {
+                if (safe != nullptr && safe->onPresetChanged) safe->onPresetChanged();
+            });
+            return true;
+        }
+    return false;
+}
+
+std::vector<int> NodalProcessor::diceHistory() const {
+    std::vector<int> out;
+    for (const auto& r : diceHistory_) out.push_back(r.number);
+    return out;
 }
 
 void NodalProcessor::resetAll() {
@@ -436,7 +483,10 @@ bool NodalProcessor::loadSampleFile(const juce::File& file, juce::String& error)
         for (int i = 0; i < int(length); ++i) mono[size_t(i)] += buffer.getSample(c, i) * g;
     auto sample = nodal::Sample::analyse(mono, rate, file.getFileNameWithoutExtension().toStdString());
     if (sample == nullptr) return error = file.getFileName() + " is silent or too short", false;
+    // A new file: its own loop (found by the analysis), the whole of it from START to END. (A
+    // session's file comes back with the settings it was saved with: not through here.)
     installSample(std::move(sample), std::move(mono), rate, file.getFullPathName());
+    sampleOwnLoop(true);
     if (sampleFolder_ == juce::File() || !file.isAChildOf(sampleFolder_)) {
         sampleFolder_ = file.getParentDirectory();
         sampleFiles_.clear();
@@ -446,6 +496,16 @@ bool NodalProcessor::loadSampleFile(const juce::File& file, juce::String& error)
         if (auto* p = apvts.getParameter("source")) p->setValueNotifyingHost(p->convertTo0to1(2.0f));
     ++tableVersion;
     return true;
+}
+
+// The loaded sample's own loop on LOOP A / B (and, for a new file, START / END on the whole of
+// it), unless they are locked.
+void NodalProcessor::sampleOwnLoop(bool whole) {
+    if (sample_ == nullptr || isLockedId("loop_start")) return;
+    const std::pair<const char*, float> own[] = {{"loop_start", sample_->loopStartFraction()}, {"loop_end", sample_->loopEndFraction()},
+                                                 {"sample_start", 0.0f}, {"sample_end", 1.0f}};
+    for (size_t i = 0; i < (whole ? 4u : 2u); ++i)
+        if (auto* p = apvts.getParameter(own[i].first)) p->setValueNotifyingHost(p->convertTo0to1(own[i].second));
 }
 
 void NodalProcessor::installSample(std::unique_ptr<nodal::Sample> sample, std::vector<float> raw, float rate, const juce::String& path) {

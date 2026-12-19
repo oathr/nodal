@@ -22,6 +22,15 @@ namespace nodal {
 //    loudest moment, so the frames morph without cancelling). Any pitch, perfectly steady, with
 //    the sample's own timbre and how it moves; the formants of the input still apply.
 // Built off the audio thread (allocates); the engine only reads it.
+
+// Where a voice reads (samples of the original): from START to END, or looped between A and B
+// (B's last X-FADE samples fading into what comes before A), faded in from START and out before END.
+struct SampleRegion {
+    double start = 0.0, end = 0.0, a = 0.0, b = 0.0;
+    double xfade = 0.0, fadeIn = 0.0, fadeOut = 0.0;
+    bool loop = false;
+};
+
 struct Sample {
     static constexpr int kMips = 5;
     static constexpr float kMaxSeconds = 30.0f;
@@ -51,14 +60,33 @@ struct Sample {
         const auto g = [&](int k) { return k >= 0 && k < n ? d[size_t(k)] : 0.0f; };
         return hermite(g(i - 1), g(i), g(i + 1), g(i + 2), t);
     }
-    // With the loop's crossfade: the end fades into what comes before the loop's start.
-    float read(int m, double p, bool loop) const {
+    // In a region: the loop's end fades into what comes before its start, and the fade out before
+    // END (the fade in counts the note's own time: the engine applies it).
+    float read(int m, double p, const SampleRegion& r) const {
         float x = at(m, p);
-        if (loop && fade > 0 && p >= double(loopEnd - fade) && p < double(loopEnd)) {
-            const float a = float((p - double(loopEnd - fade)) / double(fade));
-            x += a * (at(m, p - double(loopEnd - loopStart)) - x);
+        if (r.loop && r.xfade > 0.0 && p >= r.b - r.xfade && p < r.b) {
+            const float a = float((p - (r.b - r.xfade)) / r.xfade);
+            x += a * (at(m, p - (r.b - r.a)) - x);
+        }
+        if (!r.loop) {
+            if (p >= r.end) return 0.0f;
+            if (r.fadeOut > 0.0 && p > r.end - r.fadeOut) x *= float((r.end - p) / r.fadeOut);
         }
         return x;
+    }
+    // The region the settings ask for (fractions of the sound, seconds of it).
+    SampleRegion region(float start, float end, float loopA, float loopB, bool loop, float xfade, float fadeInS, float fadeOutS) const {
+        SampleRegion r;
+        const double n = double(std::max(1, length));
+        r.start = std::clamp(double(start), 0.0, 1.0) * (n - 1.0);
+        r.end = std::max(r.start + 64.0, std::clamp(double(end), 0.0, 1.0) * n);
+        r.a = std::clamp(double(std::min(loopA, loopB)), 0.0, 1.0) * n;
+        r.b = std::clamp(double(std::max(loopA, loopB)), 0.0, 1.0) * n;
+        r.loop = loop && r.b - r.a >= 64.0;
+        if (r.loop) r.xfade = std::clamp(double(xfade), 0.0, 1.0) * std::min({0.5 * double(rate), 0.5 * (r.b - r.a), r.a});
+        r.fadeIn = std::max(0.0, double(fadeInS) * double(rate));
+        r.fadeOut = std::min(std::max(0.0, double(fadeOutS) * double(rate)), r.end - r.start);
+        return r;
     }
     // The mip for reading `step` samples per output sample: the one whose content stays under
     // Nyquist once sped up.

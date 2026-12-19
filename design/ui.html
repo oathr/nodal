@@ -82,6 +82,16 @@ header > .presetbar { flex-shrink: 1; min-width: 0; }
 .lockbadge { display: inline-block; width: 7px; height: 9px; margin-left: 5px; vertical-align: -1px; background: var(--butter);
   -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 7 9'%3E%3Cpath d='M1.5 4V2.6a2 2 0 0 1 4 0V4H7v5H0V4zm1 0h2V2.6a1 1 0 0 0-2 0z'/%3E%3C/svg%3E") center / contain no-repeat;
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 7 9'%3E%3Cpath d='M1.5 4V2.6a2 2 0 0 1 4 0V4H7v5H0V4zm1 0h2V2.6a1 1 0 0 0-2 0z'/%3E%3C/svg%3E") center / contain no-repeat; }
+/* Each control's own padlock: shown on hover, gold when locked (click it, Alt + right-click, or L) */
+.lockpin { display: inline-block; width: 7px; height: 9px; margin-left: 5px; vertical-align: -1px; background: var(--ink2); opacity: 0; cursor: pointer;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 7 9'%3E%3Cpath d='M1.5 4V2.6a2 2 0 0 1 4 0V4H7v5H0V4zm1 0h2V2.6a1 1 0 0 0-2 0z'/%3E%3C/svg%3E") center / contain no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 7 9'%3E%3Cpath d='M1.5 4V2.6a2 2 0 0 1 4 0V4H7v5H0V4zm1 0h2V2.6a1 1 0 0 0-2 0z'/%3E%3C/svg%3E") center / contain no-repeat; transition: opacity .12s; }
+.lockpin.abs { position: absolute; top: -11px; right: 0; margin: 0; z-index: 3; }
+[data-toggle] .lockpin.abs { top: 2px; right: 3px; }
+.ctl:hover .lockpin, .drop:hover .lockpin, .seg:hover .lockpin, [data-toggle]:hover .lockpin, .lockpin.on { opacity: .7; }
+.lockpin:hover { opacity: 1; background: var(--butter); }
+.lockpin.on { opacity: 1; background: var(--butter); }
+.presetbar .cat .dchip { display: inline-block; margin-left: 7px; padding: 0 4px; border: 1px solid var(--edge); color: var(--ink2); cursor: pointer; letter-spacing: 1px; }
+.presetbar .cat .dchip:hover { background: var(--butter); color: var(--dark); border-color: var(--butter); }
 .lockbadge.abs { position: absolute; top: 2px; right: 3px; margin: 0; z-index: 3; pointer-events: none; }
 /* MOD on a control: the whole swing on its bar, and where the MOD has moved it now */
 .ctl .mrange { display: none; position: absolute; top: -1px; bottom: -1px; background: var(--modc, var(--mint)); opacity: .32; pointer-events: none; }
@@ -247,7 +257,10 @@ canvas { display: block; }
 .srcrow .toggle { height: 22px; padding: 0 10px; font-size: 9.5px; letter-spacing: 1.2px; }
 #tableCard[data-src="0"] .sample-only { display: none !important; }
 #tableCard:not([data-src="0"]) .table-only { display: none !important; }
-#tableCard[data-src="2"] .nosample { opacity: .35; }  /* SAMPLE: the file as it is, no spectral controls */
+#tableCard[data-src="2"] .nosample { display: none !important; }  /* SAMPLE: the file as it is, no spectral controls */
+#tableCard:not([data-src="2"]) .smp-only { display: none !important; }
+#tableCard:not([data-src="1"]) .spec-only { display: none !important; }
+#tableCard:not([data-src="0"]) .tgrid { grid-template-columns: 1fr 1fr 1fr; gap: 6px 12px; }
 .wtbox { border: 1px solid var(--edge); min-height: 52px; background: var(--well); position: relative; }
 .err { color: #FF9DB5; font-size: 9.5px; position: absolute; left: 8px; right: 8px; bottom: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: rgba(10,10,9,.85); padding: 1px 4px; pointer-events: none; }
 .err:empty { display: none; }
@@ -343,6 +356,9 @@ canvas { display: block; }
           <div class="drop" data-id="key"></div>
           <div class="ctl" data-id="tune"></div>
         </div>
+        <div class="grid2 mono-only">
+          <div class="ctl" data-id="bend"></div>
+        </div>
         <div class="range" id="range" tabindex="0">
           <div class="top"><span class="lbl">RANGE</span>
             <div class="octs"><button data-oct="1">1 OCT</button><button data-oct="2">2 OCT</button><button data-oct="3">3 OCT</button><button data-oct="0">FULL</button></div>
@@ -398,11 +414,17 @@ canvas { display: block; }
           <button class="tbtn" id="tableFolder">FOLDER</button>
         </div>
         <div class="wtbox growbox"><canvas id="wtCanvas"></canvas><div class="err" id="tableErr"></div></div>
-        <div class="grid2">
+        <div class="grid2 tgrid">
           <div class="ctl table-only" data-id="position"></div>
           <div class="ctl bipolar table-only" data-id="track"></div>
           <div class="ctl sample-only" data-id="sample_start"></div>
-          <div class="ctl sample-only nosample" data-id="sample_scan"></div>
+          <div class="ctl sample-only" data-id="sample_end"></div>
+          <div class="ctl spec-only" data-id="sample_scan"></div>
+          <div class="ctl smp-only" data-id="loop_xfade"></div>
+          <div class="ctl sample-only" data-id="loop_start"></div>
+          <div class="ctl sample-only" data-id="loop_end"></div>
+          <div class="ctl smp-only" data-id="sample_fade_in"></div>
+          <div class="ctl smp-only" data-id="sample_fade_out"></div>
           <div class="ctl nosample" data-id="formant"></div>
           <div class="ctl bipolar nosample" data-id="formant_shift"></div>
         </div>
@@ -569,6 +591,8 @@ const USER_CHOICE = 12;
 const choiceOf = i => i < USER_CHOICE ? i : i + 1, factoryOf = c => c < USER_CHOICE ? c : c - 1;
 const TABLES = [...FACTORY.slice(0, USER_CHOICE), 'User', ...FACTORY.slice(USER_CHOICE)];
 const S = (kind, def, text, extra = {}) => ({ kind, def, text, ...extra });
+// A place in the sample: in seconds once its length is known.
+const samplePlace = t => { let sec = 0; try { sec = table.info?.sample?.seconds; } catch (e) {} return sec ? (t * sec).toFixed(2) + ' s' : pct(t); };  // (table: declared further down)
 const MOD_SOURCES = ['Off', 'Sine', 'Triangle', 'Saw', 'Square', 'Random', 'Note Env', 'Level', 'Brightness'];
 const MOD_TARGETS = ['None', 'Pitch', 'Position', 'Cutoff', 'Resonance', 'Formant', 'Level', 'Drive', 'Breath', 'Detune',
   'Spread', 'Width', 'Imprint', 'Sub', 'Tone', 'Pan', 'Mix', 'Delay Mix', 'Delay Feedback', 'Reverb Mix'];
@@ -601,7 +625,14 @@ const SPECS = {
   formant: S('slider', .5, pct, { label: 'FORMANT' }),
   formant_shift: S('slider', .5, t => sgn(-12 + 24 * t) + ' st', { label: 'FORMANT SHIFT' }),
   source: S('choice', 0, null, { choices: ['Table', 'Spectral', 'Sample'] }),
-  sample_start: S('slider', 0, pct, { label: 'START' }),
+  sample_start: S('slider', 0, t => samplePlace(t), { label: 'START', local: true }),
+  sample_end: S('slider', 1, t => samplePlace(t), { label: 'END', local: true }),
+  loop_start: S('slider', .6, t => samplePlace(t), { label: 'LOOP A', local: true }),
+  loop_end: S('slider', .9, t => samplePlace(t), { label: 'LOOP B', local: true }),
+  loop_xfade: S('slider', .5, pct, { label: 'X-FADE' }),
+  sample_fade_in: S('slider', 0, t => t <= 0 ? 'off' : ms(2 * t * t), { label: 'FADE IN' }),
+  sample_fade_out: S('slider', Math.sqrt(.005), t => t <= 0 ? 'off' : ms(2 * t * t), { label: 'FADE OUT' }),
+  bend: S('slider', 1, pct, { label: 'BEND' }),
   sample_scan: S('slider', .5, t => t <= 0 ? 'frozen' : Math.round(200 * t) + ' %', { label: 'SCAN' }),
   sample_loop: S('toggle', 1, null),
   voices: S('choice', 2, null, { choices: ['1', '2', '3', '4', '5', '6', '7', '8'] }),
@@ -684,7 +715,14 @@ const HELP = {
   formant: 'Imprints the input\'s formants (its vowels, its body) on the table.',
   formant_shift: 'Moves those formants up or down: bigger or smaller body, independent of the pitch.',
   source: 'TABLE: the wavetable. SPECTRAL: a sound file (FILE) turned into a wavetable along its time: its timbre at any pitch, perfectly steady. SAMPLE: the file itself, replayed at each note\'s pitch from its own note.',
-  sample_start: 'Where each note starts in the sample. Drag the drawing up / down too.',
+  sample_start: 'Where each note starts in the sample. Drag its line on the drawing (or the drawing up / down).',
+  sample_end: 'Where the sample stops when LOOP is off (after its FADE OUT). Drag its line on the drawing.',
+  loop_start: 'Where the loop starts (LOOP on). A new file sets it just after its loudest moment; drag A on the drawing.',
+  loop_end: 'Where the loop ends and goes back to A, crossfaded (X-FADE). Drag B on the drawing.',
+  loop_xfade: 'SAMPLE: the loop\'s crossfade, as a share of the longest it can be (half the loop, half a second). 0: a hard jump.',
+  sample_fade_in: 'SAMPLE: each note fades in from START over this time (0: as the file starts).',
+  sample_fade_out: 'SAMPLE: with LOOP off, the fade before END.',
+  bend: 'MONO, as an MPE controller: each note keeps its centre and the playing\'s pitch only bends it. 100 %: every bend and vibrato; 0: the note dead steady. A slip of the tracking (an octave, a fifth, under 15 ms) is never followed.',
   sample_scan: 'SPECTRAL: how fast a note travels through the sample\'s timbre. 100 %: its own speed; 0: frozen at START.',
   sample_loop: 'SAMPLE: loops just after its loudest moment (crossfaded). SPECTRAL: the timbre goes back and forth there. Off: once through.',
   voices: 'Unison voices.',
@@ -762,7 +800,8 @@ const bridge = {
     if (this.juce) this.listen(id);
   },
   value(id) { return this.values.has(id) ? this.values.get(id) : SPECS[id].def; },
-  text(id) { return this.texts.get(id) ?? SPECS[id].text?.(this.value(id)) ?? ''; },
+  text(id) { return (SPECS[id].local ? null : this.texts.get(id)) ?? SPECS[id].text?.(this.value(id)) ?? ''; },  // local: the page knows better (seconds of the sample)
+  redraw(id) { (this.controls.get(id) || []).forEach(apply => apply(this.value(id))); },
   state(id) {
     const k = SPECS[id].kind, J = this.juce;
     return k === 'slider' ? J.getSliderState(id) : k === 'toggle' ? J.getToggleState(id) : J.getComboBoxState(id);
@@ -805,6 +844,7 @@ const bridge = {
     B.addEventListener('nodal_plate', open => { plate.resting = !!open; });
     for (const id of Object.keys(SPECS)) this.listen(id);
     J.getNativeFunction('getPresets')().then(r => { presets.list = r.list; presets.show(r.current); });
+    J.getNativeFunction('getDice')().then(d => dice.update(d));
     J.getNativeFunction('getLocks')().then(g => locks.set(g));
     J.getNativeFunction('ready')();
   },
@@ -836,11 +876,32 @@ function hoverable(el, id, nudge) {
 }
 document.addEventListener('keydown', e => {
   if (e.target.tagName === 'INPUT' || openMenu) return;
+  if (hovered && (e.key === 'l' || e.key === 'L') && !e.ctrlKey && !e.metaKey && SPECS[hovered.id]) { locks.toggleId(hovered.id); e.preventDefault(); return; }
   if (hovered && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
     e.preventDefault();
     hovered.nudge((e.key === 'ArrowUp' ? 1 : -1) * (fine(e) ? .001 : .01), e);
   }
 });
+// LOCK on the control itself: its padlock (on hover), Alt + right-click, or L while over it.
+function lockPin(host, id, corner) {
+  if (!host) return;
+  const pin = document.createElement('i');
+  pin.className = 'lockpin' + (corner ? ' abs' : '');
+  pin.dataset.lock = id;
+  pin.addEventListener('pointerdown', e => { e.stopPropagation(); e.preventDefault(); });
+  pin.addEventListener('dblclick', e => e.stopPropagation());
+  pin.addEventListener('click', e => { e.stopPropagation(); e.preventDefault(); locks.toggleId(id); });
+  pin.addEventListener('pointerenter', () => { help.innerHTML = '<b>LOCK</b>' + escapeHtml(locks.isLocked(id) ? 'Locked: presets, INIT and the dice leave it. Click to unlock.' : 'Click to lock: presets, INIT and the dice will leave it as it is. Also Alt + right-click, or L over the control.'); });
+  host.append(pin);
+}
+document.addEventListener('contextmenu', e => {
+  if (!e.altKey) return;
+  const host = e.target.closest('.ctl, .drop, .seg, [data-toggle]');
+  const pin = host && host.querySelector('.lockpin');
+  if (!pin) return;
+  e.preventDefault(); e.stopPropagation();
+  locks.toggleId(pin.dataset.lock);
+}, true);
 const setOnce = (id, v) => { bridge.drag(id, true); bridge.set(id, v); bridge.drag(id, false); };
 const choiceCount = id => (SPECS[id].choices || [0, 1]).length;
 const stepChoice = (id, d) => setOnce(id, Math.min(choiceCount(id) - 1, Math.max(0, Math.round(bridge.value(id)) + d)));
@@ -961,10 +1022,11 @@ function slider(el) {
       { label: 'Type a value…', sub: 'Enter', pick: () => editValue(el, id) },
       { label: 'Minimum', sub: spec.text(0), pick: () => setOnce(id, 0) },
       { label: 'Maximum', sub: spec.text(1), pick: () => setOnce(id, 1) },
-      ...(locks.groupOf(id) ? [{ group: '—' }, { label: locks.isLocked(id) ? 'Unlock' : 'Lock across presets', sub: locks.groupOf(id).label, pick: () => locks.toggle(locks.groupOf(id).key) }] : []),
+      { group: '—' }, { label: locks.isLocked(id) ? 'Unlock' : 'Lock (presets and dice leave it)', sub: locks.groupOf(id) ? locks.groupOf(id).label : 'ALT + RIGHT-CLICK · L', pick: () => locks.toggleId(id) },
     ]);
   });
   hoverable(el, id, (d) => setOnce(id, bridge.value(id) + d));
+  lockPin(el.querySelector('.lbl'), id, false);
 }
 
 function segment(el) {
@@ -977,6 +1039,8 @@ function segment(el) {
   el.addEventListener('contextmenu', e => { e.preventDefault(); showMenu(el, spec.choices.map((c, i) => ({ label: c, on: i === Math.round(bridge.value(id)), pick: () => setOnce(id, i) }))); });
   bridge.register(id, v => buttons.forEach((b, i) => b.classList.toggle('on', i === Math.round(v))));
   hoverable(el, id, d => stepChoice(id, d > 0 ? 1 : -1));
+  if (getComputedStyle(el).position === 'static') el.style.position = 'relative';
+  lockPin(el, id, true);
 }
 
 let openMenu = null;
@@ -1052,10 +1116,13 @@ function dropdown(el) {
   el.querySelector('.lbl').addEventListener('dblclick', () => setOnce(id, spec.def));
   el.addEventListener('wheel', e => { e.preventDefault(); stepChoice(id, e.deltaY > 0 ? 1 : -1); }, { passive: false });
   hoverable(el, id, d => stepChoice(id, d > 0 ? -1 : 1));  // ↑ goes up the list
+  lockPin(el.querySelector('.lbl'), id, false);
 }
 
 function toggle(el) {
   const id = el.dataset.toggle;
+  if (getComputedStyle(el).position === 'static') el.style.position = 'relative';
+  lockPin(el, id, true);
   el.addEventListener('click', () => setOnce(id, bridge.value(id) ? 0 : 1));
   bridge.register(id, v => el.classList.toggle('on', !!v));
   hoverable(el, id, d => setOnce(id, d > 0 ? 1 : 0));
@@ -1268,7 +1335,10 @@ const presets = {
   show(i) {
     if (i === DICE_PRESET) {
       this.current = i;
-      document.getElementById('presetCat').textContent = `RANDOM // ${String(dice.rolls).padStart(3, '0')}`;
+      const num = n => String(n).padStart(3, '0'), cat = document.getElementById('presetCat');
+      cat.innerHTML = `RANDOM // ${num(dice.shown || dice.rolls)}` + dice.kept.filter(n => n !== dice.shown).slice().reverse()
+        .map(n => `<span class="dchip" data-n="${n}" title="Back to roll ${num(n)}">&#9666; #${num(n)}</span>`).join('');
+      cat.querySelectorAll('.dchip').forEach(c => c.addEventListener('click', e => { e.stopPropagation(); dice.recall(+c.dataset.n); }));
       document.getElementById('presetTitle').textContent = 'Coup de dé';
       document.getElementById('presetNote').textContent = 'Un son tiré au dé (les contrôles verrouillés restent). Relance, ou garde-le.';
       return;
@@ -1309,17 +1379,31 @@ const LOCK_GROUPS = [['mix', 'MIX', ['mix']], ['output', 'OUTPUT', ['output']], 
   ['gate', 'GATE', ['gate']]].map(([key, label, ids]) => ({ key, label, ids, on: false }));
 const locks = {
   groups: LOCK_GROUPS,
+  singles: new Set(),  // controls locked on their own (not in a group)
   groupOf(id) { return this.groups.find(g => g.ids.includes(id)); },
-  isLocked(id) { return !!this.groupOf(id)?.on; },
+  isLocked(id) { return !!this.groupOf(id)?.on || this.singles.has(id); },
   set(list) {
-    for (const g of list || []) { const mine = this.groups.find(x => x.key === g.key); if (mine) mine.on = !!g.on; }
+    this.singles.clear();
+    for (const g of list || []) {
+      if (g.single) { if (g.on) this.singles.add(g.key); continue; }
+      const mine = this.groups.find(x => x.key === g.key); if (mine) mine.on = !!g.on;
+    }
     this.refresh();
   },
+  save() { try { localStorage.setItem('nodalLocks', [...this.groups.filter(x => x.on).map(x => x.key), ...this.singles].join(',')); } catch (e) {} },
   toggle(key) {
     const g = this.groups.find(x => x.key === key);
     if (!g) return;
     if (bridge.juce) bridge.native('setLock', key, !g.on).then(list => this.set(list));
-    else { g.on = !g.on; try { localStorage.setItem('nodalLocks', this.groups.filter(x => x.on).map(x => x.key).join(',')); } catch (e) {} this.refresh(); }
+    else { g.on = !g.on; this.save(); this.refresh(); }
+  },
+  // A control: its group if it has one, else itself.
+  toggleId(id) {
+    const g = this.groupOf(id);
+    if (g) return this.toggle(g.key);
+    const on = !this.singles.has(id);
+    if (bridge.juce) bridge.native('setLock', id, on).then(list => this.set(list));
+    else { if (on) this.singles.add(id); else this.singles.delete(id); this.save(); this.refresh(); }
   },
   // Where each group shows its padlock: on the control's label, or in the corner of a block.
   elements(g) {
@@ -1335,29 +1419,35 @@ const locks = {
   },
   refresh() {
     document.querySelectorAll('.lockbadge').forEach(b => b.remove());
+    document.querySelectorAll('.lockpin').forEach(p => p.classList.toggle('on', this.isLocked(p.dataset.lock)));
     for (const g of this.groups) {
       if (!g.on) continue;
       for (const [el, corner] of this.elements(g)) {
+        if (el.querySelector(':scope > .lockpin') || el.closest('.ctl, .drop')?.querySelector('.lockpin')) continue;  // its own padlock shows it
         const b = document.createElement('i'); b.className = 'lockbadge' + (corner ? ' abs' : '');
         if (corner && getComputedStyle(el).position === 'static') el.style.position = 'relative';
         el.append(b);
       }
     }
-    const n = this.groups.filter(g => g.on).length;
+    const n = this.groups.filter(g => g.on).length + this.singles.size;
     document.getElementById('lockCount').textContent = n ? `LOCK ${n}` : 'LOCK';
     document.getElementById('lockBtn').classList.toggle('on', n > 0);
   },
   menu() {
     const items = [{ group: 'KEPT WHEN A PRESET OR THE DICE CHANGES THE SOUND' }];
     for (const g of this.groups) items.push({ label: g.label, on: g.on, sub: g.on ? 'LOCKED' : '', pick: () => { this.toggle(g.key); setTimeout(() => this.menu(), 0); } });
-    items.push({ group: '—' }, { label: 'Unlock all', pick: () => this.groups.filter(g => g.on).forEach(g => this.toggle(g.key)) });
+    if (this.singles.size) {
+      items.push({ group: 'CONTROLS LOCKED ONE BY ONE (CLICK TO UNLOCK)' });
+      for (const id of this.singles) items.push({ label: SPECS[id]?.label || id, on: true, sub: 'LOCKED', pick: () => { this.toggleId(id); setTimeout(() => this.menu(), 0); } });
+    }
+    items.push({ group: '—' }, { label: 'Unlock all', pick: () => { this.groups.filter(g => g.on).forEach(g => this.toggle(g.key)); [...this.singles].forEach(id => this.toggleId(id)); } });
     showMenu(document.getElementById('lockBtn'), items, 300);
   },
 };
 document.getElementById('lockBtn').addEventListener('click', () => locks.menu());
-document.getElementById('lockBtn').addEventListener('pointerenter', () => { help.innerHTML = '<b>LOCK</b>' + escapeHtml('What the presets, INIT and the dice leave as it is: levels, latency, mode, pitch, range, scale, input, gate. Right-click a control to lock it too.'); });
+document.getElementById('lockBtn').addEventListener('pointerenter', () => { help.innerHTML = '<b>LOCK</b>' + escapeHtml('What the presets, INIT and the dice leave as it is: levels, latency, mode, pitch, range, scale, input, gate. Any control can be locked on its own: its padlock (on hover), Alt + right-click, or L over it.'); });
 document.getElementById('lockBtn').addEventListener('pointerleave', () => showHelp(null));
-try { const saved = (localStorage.getItem('nodalLocks') || '').split(','); for (const g of LOCK_GROUPS) g.on = saved.includes(g.key); } catch (e) {}
+try { const saved = (localStorage.getItem('nodalLocks') || '').split(','); for (const g of LOCK_GROUPS) g.on = saved.includes(g.key); for (const k of saved) if (SPECS[k] && !locks.groupOf(k)) locks.singles.add(k); } catch (e) {}
 locks.refresh();
 
 // ======================================================================================
@@ -1365,6 +1455,21 @@ locks.refresh();
 // ======================================================================================
 const dice = {
   rolls: 0, face: 5,
+  shown: 0, kept: [],  // the roll shown, the last three kept (oldest first): click one to bring it back
+  hist: [],            // the preview: the values of each roll kept
+  update(d) {
+    if (!d) return;
+    this.shown = d.shown | 0; this.kept = d.kept || [];
+    this.rolls = Math.max(this.rolls, ...this.kept, 0);
+    if (presets.current === DICE_PRESET) presets.show(DICE_PRESET);
+  },
+  recall(n) {
+    if (bridge.juce) { bridge.native('recallDice', n).then(d => this.update(d)); return; }
+    const r = this.hist.find(h => h.n === n);
+    if (!r) return;
+    for (const id in r.values) if (!locks.isLocked(id)) bridge.set(id, r.values[id]);
+    this.update({ shown: n, kept: this.hist.map(h => h.n) });
+  },
   // Isometric: three faces, the rolled one on top (a real die's neighbours on the sides).
   draw() {
     const PIPS = { 1: [[15, 15]], 2: [[9, 9], [21, 21]], 3: [[8, 8], [15, 15], [22, 22]], 4: [[9, 9], [21, 9], [9, 21], [21, 21]],
@@ -1391,13 +1496,19 @@ const dice = {
     [60, 130, 200].forEach((t) => setTimeout(() => { this.face = 1 + Math.floor(Math.random() * 6); this.draw(); }, t));
     setTimeout(() => { this.face = land; this.draw(); }, 270);
     setTimeout(() => el.classList.remove('roll'), 470);
-    if (bridge.juce) bridge.native('rollDice');
-    else { sim.roll(); presets.show(DICE_PRESET); }
+    if (bridge.juce) bridge.native('rollDice').then(d => this.update(d));
+    else {
+      sim.roll();
+      const values = {}; for (const id in SPECS) values[id] = bridge.value(id);
+      this.hist.push({ n: this.rolls, values }); if (this.hist.length > 3) this.hist.shift();
+      presets.current = DICE_PRESET;
+      this.update({ shown: this.rolls, kept: this.hist.map(h => h.n) });
+    }
   },
 };
 dice.draw();
 document.getElementById('dice').addEventListener('click', () => dice.roll());
-document.getElementById('dice').addEventListener('pointerenter', () => { help.innerHTML = '<b>RANDOM</b>' + escapeHtml('A new sound from the table, unison, filter, colour, envelope, harmony, MOD and FX. Locked controls stay. The playing settings (gate, sensitivity, latency) are never drawn.'); });
+document.getElementById('dice').addEventListener('pointerenter', () => { help.innerHTML = '<b>RANDOM</b>' + escapeHtml('A new sound from the table, unison, filter, colour, envelope, harmony, MOD and FX. Locked controls stay. The playing settings (gate, sensitivity, latency) are never drawn. The last three rolls are kept: click #002 next to the name to go back to one.'); });
 document.getElementById('dice').addEventListener('pointerleave', () => showHelp(null));
 
 // ======================================================================================
@@ -1449,6 +1560,7 @@ const table = {
   info: null, frames: [],
   show(t) {
     this.info = t;
+    for (const id in SPECS) if (SPECS[id].local) bridge.redraw(id);
     const smp = t.source === 'sample', user = t.source === 'user' || smp;
     document.getElementById('tableSrc').textContent = smp ? (Math.round(bridge.value('source')) === 1 ? 'SPEC' : 'SMPL') : user ? 'USER' : 'FACT';
     document.getElementById('tableTitle').textContent = t.name;
@@ -1634,6 +1746,7 @@ const sim = {
     const overview = Array.from({ length: 400 }, (_, i) => { const t = i / 399; return Math.min(1, t / .02) * (.75 + .25 * Math.exp(-t * 3)) * Math.exp(-Math.max(0, t - .85) * 25) * (.92 + .08 * Math.random()); });
     table.show({ name: 'Trompette (preview)', source: 'sample', folder: 'Samples', path: 'Trompette (preview).wav', index: 0, count: 1, frames, shown: frames, preview,
       sample: { root: 84, seconds: 11, loopA: .03, loopB: .17, overview } });
+    if (!this.sampleLoopSet) { this.sampleLoopSet = true; bridge.set('loop_start', .03); bridge.set('loop_end', .17); }
   },
   tableStep(d) {
     if (Math.round(bridge.value('source')) > 0) return; const n = FACTORY.length, c = Math.round(bridge.value('table')); bridge.set('table', choiceOf(((factoryOf(c === USER_CHOICE ? 0 : c) + d) % n + n) % n)); },
@@ -1824,14 +1937,25 @@ const dragId = () => Math.round(bridge.value('source')) > 0 ? 'sample_start' : '
 {
   const c = document.getElementById('wtCanvas');
   let drag = null;
+  // SAMPLE: a line near the pointer (START, END, A, B) is dragged sideways to where it is.
+  const markerAt = e => {
+    if (Math.round(bridge.value('source')) !== 2 || !table.info?.sample) return null;
+    const r = c.getBoundingClientRect(), x0 = r.left + SAMPLE_X0 * r.width / c.clientWidth, x1 = r.right - SAMPLE_X0 * r.width / c.clientWidth;
+    let best = null, bestD = 9 * r.width / c.clientWidth;
+    for (const [id] of sampleMarkers()) { const d = Math.abs(e.clientX - (x0 + bridge.value(id) * (x1 - x0))); if (d < bestD) bestD = d, best = id; }
+    return best ? { id: best, x0, x1 } : null;
+  };
+  c.addEventListener('pointermove', e => { if (!drag) c.style.cursor = markerAt(e) ? 'ew-resize' : ''; });
   c.addEventListener('pointerdown', e => {
     if (e.button !== 0) return;
     c.setPointerCapture(e.pointerId);
-    drag = { y: e.clientY, h: c.getBoundingClientRect().height, id: dragId() };
+    const m = markerAt(e);
+    drag = m ? { side: true, x0: m.x0, x1: m.x1, id: m.id } : { y: e.clientY, h: c.getBoundingClientRect().height, id: dragId() };
     bridge.drag(drag.id, true);
   });
   c.addEventListener('pointermove', e => {
     if (!drag) return;
+    if (drag.side) { bridge.set(drag.id, Math.min(1, Math.max(0, (e.clientX - drag.x0) / (drag.x1 - drag.x0)))); return; }
     const d = drag.y - e.clientY;
     drag.y = e.clientY;
     bridge.set(drag.id, bridge.value(drag.id) + (fine(e) ? .1 : 1) * d / Math.max(120, 2 * drag.h));  // two heights: the whole table
@@ -1881,19 +2005,40 @@ function drawTable() {
 }
 
 // SAMPLE: the sound's outline, its loop, START, and where each voice reads.
+const SAMPLE_X0 = 8;
+function sampleMarkers() {
+  const loop = bridge.value('sample_loop') > .5, m = [['sample_start', 'START']];
+  if (loop) m.push(['loop_start', 'A'], ['loop_end', 'B']); else m.push(['sample_end', 'END']);
+  return m;
+}
 function drawSample(g, w, h, sm) {
-  const ov = sm.overview || [], n = ov.length, x0 = 8, x1 = w - 8, mid = h / 2 + 4, amp = h / 2 - 14;
-  const X = f => x0 + f * (x1 - x0);
-  if (bridge.value('sample_loop') > .5) {
-    g.fillStyle = 'rgba(198,184,255,.16)'; g.fillRect(X(sm.loopA), 12, X(sm.loopB) - X(sm.loopA), h - 16);
-    g.fillStyle = css('--lilac'); g.fillRect(X(sm.loopA), 12, 1, h - 16); g.fillRect(X(sm.loopB) - 1, 12, 1, h - 16);
-    g.font = '8px Plex, monospace'; g.fillText('LOOP', X(sm.loopA) + 4, 21);
+  const ov = sm.overview || [], n = ov.length, x0 = SAMPLE_X0, x1 = w - SAMPLE_X0, mid = h / 2 + 4, amp = h / 2 - 14;
+  const X = f => x0 + Math.min(1, Math.max(0, f)) * (x1 - x0);
+  const sec = Math.max(.01, sm.seconds || 1), loop = bridge.value('sample_loop') > .5;
+  const st = bridge.value('sample_start'), en = bridge.value('sample_end');
+  g.font = '8px Plex, monospace';
+  if (loop) {
+    const a = Math.min(bridge.value('loop_start'), bridge.value('loop_end')), b = Math.max(bridge.value('loop_start'), bridge.value('loop_end'));
+    const xf = bridge.value('loop_xfade') * Math.min(.5 / sec, (b - a) / 2, a);
+    g.fillStyle = 'rgba(198,184,255,.16)'; g.fillRect(X(a), 12, X(b) - X(a), h - 16);
+    g.fillStyle = 'rgba(198,184,255,.22)'; g.fillRect(X(b - xf), 12, X(b) - X(b - xf), h - 16);  // the crossfade
+    g.fillStyle = css('--lilac'); g.fillRect(X(a), 12, 1, h - 16); g.fillRect(X(b) - 1, 12, 1, h - 16);
+    g.fillText('A', X(a) + 3, 21); g.fillText('B', X(b) - 9, 21);
+  } else {
+    g.fillStyle = 'rgba(0,0,0,.45)'; g.fillRect(X(en), 12, x1 - X(en), h - 16);  // never played
+    g.fillStyle = css('--lilac'); g.fillRect(X(en) - 1, 12, 2, h - 16);
+    g.fillText('END', Math.max(x0, X(en) - 20), 21);
   }
+  // The fades: a ramp drawn on top.
+  const fin = 2 * bridge.value('sample_fade_in') ** 2 / sec, fout = loop ? 0 : 2 * bridge.value('sample_fade_out') ** 2 / sec;
+  g.strokeStyle = css('--butter'); g.globalAlpha = .7; g.beginPath();
+  if (fin > 0) { g.moveTo(X(st), h - 6); g.lineTo(X(st + fin), 13); }
+  if (fout > 0) { g.moveTo(X(Math.max(st, en - fout)), 13); g.lineTo(X(en), h - 6); }
+  g.stroke(); g.globalAlpha = 1;
   g.strokeStyle = 'rgba(236,234,223,.42)'; g.lineWidth = 1;
   g.beginPath();
   for (let i = 0; i < n; i++) { const x = X(i / Math.max(1, n - 1)), v = ov[i] * amp; g.moveTo(x, mid - v); g.lineTo(x, mid + v + .5); }
   g.stroke();
-  const st = bridge.value('sample_start');
   g.fillStyle = css('--butter'); g.fillRect(X(st) - 1, 10, 2, h - 12);
   g.font = '8px Plex, monospace'; g.fillText('START', Math.min(X(st) + 4, w - 34), h - 4);
   (live.pos || []).forEach((p, v) => { g.fillStyle = v ? 'rgba(236,234,223,.45)' : INK; g.fillRect(X(p) - (v ? .5 : 1), 12, v ? 1 : 2, h - 16); });
@@ -2724,7 +2869,7 @@ function frame(now) {
   if (!bridge.juce) sim.tick(dt);
   drawReadouts();
   if (live.env !== shownEnv) { shownEnv = live.env; drawEnvelope(); }
-  const tableKey = `${table.frames.length}|${table.info?.name}|${table.info?.path}|${(live.pos || []).map(p => Math.round(p * 400)).join(',')}|${zoom}|${Math.round(bridge.value('source'))}|${bridge.value('sample_start').toFixed(3)}|${bridge.value('sample_loop')}`;
+  const tableKey = `${table.frames.length}|${table.info?.name}|${table.info?.path}|${(live.pos || []).map(p => Math.round(p * 400)).join(',')}|${zoom}|${Math.round(bridge.value('source'))}|${['sample_start', 'sample_end', 'loop_start', 'loop_end', 'loop_xfade', 'sample_fade_in', 'sample_fade_out', 'sample_loop'].map(id => bridge.value(id).toFixed(3)).join('|')}`;
   if (tableKey !== shownTable) { shownTable = tableKey; drawTable(); }
   drawRoll();
   tabs.lights();

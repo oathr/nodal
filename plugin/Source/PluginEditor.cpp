@@ -84,6 +84,16 @@ void NodalEditor::closePlateWindow() {
     webView_.emitEventIfBrowserIsVisible("nodal_plate", false);
 }
 
+// DICE: the roll shown, and the ones kept (oldest first).
+juce::var NodalEditor::diceVar() const {
+    auto* result = new juce::DynamicObject();
+    result->setProperty("shown", processor_.diceShown());
+    juce::Array<juce::var> kept;
+    for (const int n : processor_.diceHistory()) kept.add(n);
+    result->setProperty("kept", kept);
+    return juce::var(result);
+}
+
 juce::var NodalEditor::locksVar() const {
     juce::Array<juce::var> list;
     for (const auto& g : nodal::dice::lockGroups()) {
@@ -94,6 +104,13 @@ juce::var NodalEditor::locksVar() const {
         for (const auto& id : g.ids) ids.add(juce::String(id));
         item->setProperty("ids", ids);
         item->setProperty("on", processor_.isLockedId(g.ids.front()));
+        list.add(juce::var(item));
+    }
+    for (const auto& id : processor_.lockedSingles()) {  // a control locked on its own
+        auto* item = new juce::DynamicObject();
+        item->setProperty("key", juce::String(id));
+        item->setProperty("single", true);
+        item->setProperty("on", true);
         list.add(juce::var(item));
     }
     return list;
@@ -140,8 +157,13 @@ juce::WebBrowserComponent::Options NodalEditor::createOptions(Relays& relays) {
                        })
                        .withNativeFunction("rollDice", [this](const juce::Array<juce::var>&, auto complete) {
                            processor_.rollDice();
-                           complete(processor_.diceRolls());
+                           complete(diceVar());
                        })
+                       .withNativeFunction("recallDice", [this](const juce::Array<juce::var>& args, auto complete) {
+                           if (!args.isEmpty()) processor_.recallDice(int(args[0]));
+                           complete(diceVar());
+                       })
+                       .withNativeFunction("getDice", [this](const juce::Array<juce::var>&, auto complete) { complete(diceVar()); })
                        .withNativeFunction("resetAll", [this](const juce::Array<juce::var>&, auto complete) {
                            processor_.resetAll();
                            complete(juce::var());

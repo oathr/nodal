@@ -171,12 +171,14 @@ private:
     int lineMax_ = 1, preMax_ = 1, write_ = 0, preWrite_ = 0, preLen_ = 0, quiet_ = 0;
 };
 
-// ADSR: linear attack, exponential decay and release (as a synth's), per sample.
+// ADSR: an S-shaped attack (smoothstep: no corner where it starts or ends, so a short attack
+// does not click), exponential decay and release (as a synth's), per sample.
 struct Adsr {
     enum Stage { Idle = 0, Attack, Decay, Sustain, Release };
     Stage stage = Idle;
     float value = 0.0f;
     float attackStep = 1.0f, decayCoef = 0.0f, releaseCoef = 0.0f, sustain = 1.0f;
+    float from = 0.0f, progress = 0.0f, progressStep = 1.0f;  // the attack: from where it started, how far
 
     void set(float attackS, float decayS, float sustainLevel, float releaseS, float sampleRate) {
         attackStep = 1.0f / std::max(1.0f, attackS * sampleRate);
@@ -184,15 +186,21 @@ struct Adsr {
         releaseCoef = 1.0f - std::exp(-6.9f / std::max(1.0f, releaseS * sampleRate));
         sustain = std::clamp(sustainLevel, 0.0f, 1.0f);
     }
-    void start() { stage = Attack; }  // from where it is (0 for a fresh note)
+    void start() {  // from where it is (0 for a fresh note), at the same speed as from 0
+        stage = Attack;
+        from = std::clamp(value, 0.0f, 1.0f);
+        progress = 0.0f;
+        progressStep = attackStep / std::max(1.0e-3f, 1.0f - from);
+    }
     void release() { if (stage != Idle) stage = Release; }
     bool active() const { return stage != Idle; }
     float next() {
         switch (stage) {
             case Idle: value = 0.0f; break;
             case Attack:
-                value += attackStep;
-                if (value >= 1.0f) value = 1.0f, stage = Decay;
+                progress += progressStep;
+                if (progress >= 1.0f) value = 1.0f, stage = Decay;
+                else value = from + (1.0f - from) * progress * progress * (3.0f - 2.0f * progress);
                 break;
             case Decay:
                 value += decayCoef * (sustain - value);

@@ -34,13 +34,19 @@ public:
     void changeProgramName(int, const juce::String&) override {}
     void applyPreset(int index);
     void resetAll();
-    // LOCK: groups of controls (Dice.h) that presets, INIT and the dice leave as they are.
+    // LOCK: groups of controls (Dice.h), or single controls (their id), that presets, INIT and
+    // the dice leave as they are. A control in a group locks its group.
     void setLock(const juce::String& key, bool on);
     bool isLockedId(const std::string& id) const;
-    juce::String locksText() const;  // the locked groups' keys, comma-separated
-    // DICE: a new sound (Dice.h); the preset shown becomes kDicePreset.
+    std::vector<std::string> lockedSingles() const;  // the controls locked on their own
+    juce::String locksText() const;  // the locked groups' keys and controls' ids, comma-separated
+    // DICE: a new sound (Dice.h); the preset shown becomes kDicePreset. The last three rolls
+    // are kept: recallDice brings one back (what is locked now stays).
     void rollDice();
+    bool recallDice(int number);
     int diceRolls() const { return diceRolls_; }
+    int diceShown() const { return diceShown_; }
+    std::vector<int> diceHistory() const;  // the numbers kept, oldest first
     static constexpr int kDicePreset = -2;
     std::function<void()> onPresetChanged;  // message thread, set by the editor
 
@@ -96,7 +102,9 @@ private:
     void setValues(const std::vector<float>& plainValues);  // all but the locked ones
     void setLocksFromText(const juce::String& text);
     std::set<std::string> locks_;
-    int diceRolls_ = 0;
+    int diceRolls_ = 0, diceShown_ = 0;
+    struct DiceRoll { int number; std::vector<float> values; };
+    std::vector<DiceRoll> diceHistory_;  // the last three rolls, oldest first
     int currentPreset_ = 0;
     std::atomic<int> reportedLatency_{-1};
 
@@ -109,6 +117,7 @@ private:
     juce::Array<juce::File> files_;
     juce::AudioFormatManager formats_;
 
+    void sampleOwnLoop(bool whole = false);
     void installSample(std::unique_ptr<nodal::Sample> sample, std::vector<float> raw, float rate, const juce::String& path);
     void rescanSampleFolder();
     std::unique_ptr<nodal::Sample> sample_;

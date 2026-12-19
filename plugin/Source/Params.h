@@ -46,7 +46,9 @@ inline std::string noteName(float midi) {
 inline float outputDb(float t) { return -24.0f + 36.0f * t; }                 // -24 .. +12 dB
 inline int semitones(float t) { return int(std::lround(-24.0f + 48.0f * t)); }  // -24 .. +24
 inline float cents(float t) { return -100.0f + 200.0f * t; }
-inline float glideS(float t) { return 1.0f * t * t; }                           // 0 .. 1 s
+inline float glideS(float t) { return 1.0f * t * t; }
+inline float sampleFadeS(float t) { return 2.0f * t * t; }                       // 0 .. 2 s (SAMPLE's fades)
+inline float tSampleFade(float s) { return std::sqrt(s / 2.0f); }                           // 0 .. 1 s
 inline float fixedNote(float t) { return std::round(24.0f + 72.0f * t); }      // C1 .. C7
 inline float rangeNote(float t) { return std::round(12.0f + 96.0f * t); }      // C0 .. C8 (both ends: off)
 inline float formantShift(float t) { return -12.0f + 24.0f * t; }
@@ -143,6 +145,7 @@ inline const std::vector<Spec>& all() {
         {"quantize", "Quantize", Kind::Choice, 0.0f, kScales},
         {"key", "Key", Kind::Choice, 0.0f, kKeys},
         {"tune", "Tune", Kind::Float, 1.0f, {}, pct},
+        {"bend", "Bend", Kind::Float, 1.0f, {}, pct},
         {"fixed_note", "Fixed Note", Kind::Float, tNote(48.0f), {}, [](float t) { return noteName(fixedNote(t)); }},
         {"range_low", "Range Low", Kind::Float, 0.0f, {}, [](float t) { return t <= 0.0f ? std::string("off") : noteName(rangeNote(t)); }},
         {"range_high", "Range High", Kind::Float, 1.0f, {}, [](float t) { return t >= 1.0f ? std::string("off") : noteName(rangeNote(t)); }},
@@ -181,6 +184,12 @@ inline const std::vector<Spec>& all() {
         {"sample_start", "Sample Start", Kind::Float, 0.0f, {}, pct},
         {"sample_scan", "Sample Scan", Kind::Float, 0.5f, {}, [](float t) { return t <= 0.0f ? std::string("frozen") : fmt("%.0f %%", 200.0f * t); }},
         {"sample_loop", "Sample Loop", Kind::Bool, 1.0f},
+        {"sample_end", "Sample End", Kind::Float, 1.0f, {}, pct},
+        {"loop_start", "Loop Start", Kind::Float, 0.6f, {}, pct},
+        {"loop_end", "Loop End", Kind::Float, 0.9f, {}, pct},
+        {"loop_xfade", "Loop Crossfade", Kind::Float, 0.5f, {}, pct},
+        {"sample_fade_in", "Sample Fade In", Kind::Float, 0.0f, {}, [](float t) { return t <= 0.0f ? std::string("off") : msText(sampleFadeS(t)); }},
+        {"sample_fade_out", "Sample Fade Out", Kind::Float, tSampleFade(0.01f), {}, [](float t) { return t <= 0.0f ? std::string("off") : msText(sampleFadeS(t)); }},
         // UNISON
         {"voices", "Voices", Kind::Choice, 2.0f, kVoices},
         {"detune", "Detune", Kind::Float, tDetune(12.0f), {}, [](float t) { return fmt("%.1f ct", detuneCents(t)); }},
@@ -260,14 +269,15 @@ inline Settings toSettings(const float* v) {
                                       "delay_div", "delay_feedback", "delay_tone", "delay_pingpong", "reverb_mix", "reverb_size",
                                       "reverb_decay", "reverb_damp", "reverb_pre", "mode", "poly_sense",
                                       "mod1_sync", "mod1_div", "mod2_sync", "mod2_div", "source", "sample_start", "sample_scan",
-                                      "sample_loop"};
+                                      "sample_loop", "bend", "sample_end", "loop_start", "loop_end", "loop_xfade",
+                                      "sample_fade_in", "sample_fade_out"};
     enum { Mix, Output, Latency, PitchMode, Transpose, Fine, Glide, Quantize, Key, FixedNote, Table, Position, Track, Formant, FormantShift,
            Voices, Detune, Spread, Width, Freeze, Release, Gate, Voiced, Sensitivity, Sub, Breath, Tone, Drive, BreathMode, RangeLow, RangeHigh,
            Steady, FilterType, FilterMode, FilterCutoff, FilterRes, FilterDrive, FilterKey, FilterEnv, InputGain, Compress, Tune,
            Articulation, Legato, Attack, Decay, Sustain, NoteRelease, Dynamics, Harm1, Harm2 = Harm1 + 4, Harm3 = Harm2 + 4,
            Mod1 = Harm3 + 4, Mod2 = Mod1 + 4, DelayMix = Mod2 + 4, DelayTime, DelaySync, DelayDiv, DelayFeedback, DelayTone,
            DelayPingPong, ReverbMix, ReverbSize, ReverbDecay, ReverbDamp, ReverbPre, Mode, PolySense, Mod1Sync, Mod1Div, Mod2Sync, Mod2Div, Source, SampleStart, SampleScan,
-           SampleLoop, Count };
+           SampleLoop, Bend, SampleEnd, LoopStart, LoopEnd, LoopXfade, SampleFadeIn, SampleFadeOut, Count };
     static_assert(Count == sizeof(ids) / sizeof(ids[0]));
     static const auto at = [] {
         std::vector<int> map;
@@ -320,6 +330,7 @@ inline Settings toSettings(const float* v) {
     s.inputGainDb = inputDb(f(InputGain));
     s.compress = compressRatio(f(Compress));
     s.tune = f(Tune);
+    s.bend = f(Bend);
     s.articulation = c(Articulation);
     s.legato = c(Legato) != 0;
     s.attackS = attackS(f(Attack));
@@ -363,6 +374,12 @@ inline Settings toSettings(const float* v) {
     s.sampleStart = f(SampleStart);
     s.sampleScan = 2.0f * f(SampleScan);
     s.sampleLoop = c(SampleLoop) != 0;
+    s.sampleEnd = f(SampleEnd);
+    s.loopStart = f(LoopStart);
+    s.loopEnd = f(LoopEnd);
+    s.loopXfade = f(LoopXfade);
+    s.fadeInS = sampleFadeS(f(SampleFadeIn));
+    s.fadeOutS = sampleFadeS(f(SampleFadeOut));
     return s;
 }
 

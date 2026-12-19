@@ -22,6 +22,7 @@ private:
     };
     static Relays createRelays();
     juce::var locksVar() const;
+    juce::var diceVar() const;
     juce::WebBrowserComponent::Options createOptions(Relays&);
     void timerCallback() override;
     void sendTexts(bool all);

@@ -82,6 +82,29 @@ attack every 60 ms, and NOTES started a note each time. Notes started on the sun
 melody: 26 of 38 with none false (before: 146 triggers, 108 false). Wrong pitch after an
 attack: 14.8 → 15.4 ms in NOTES, FOLLOW unchanged.
 
+**No clicks at note starts (0.4).** Counted on every preset forced to a sine (no filter, drive, FX,
+spread): a jump of the second difference 8 × over its surroundings and within 40 dB of the signal.
+Four causes, all fixed: a note's velocity rose in steps from one hop to the next (POLY and NOTES;
+DYNAMICS at 100 % hid it), so it now ramps across the hop; the note an attack interrupts dropped
+straight to the input's level, now it keeps its own and is damped in 8 ms; the attack's first ms was
+a corner, now an S curve from where the envelope is; and a POLY note taken over by another cut to 0,
+now it goes on from where it was. Every gain also passes a 2 ms smoother. Clicks counted on the
+video's piano / the sung phrase: 1 134 → 291 / 725 → 122, what is left being MOD sweeping a table's
+position (Écho cosmique, Glitch aléatoire, Éclats sombres) and pitch steps with GLIDE at 0; the
+NOTES and POLY presets: none or one. Wrong pitch after an attack in NOTES: 15.4 → 19.5 ms (the
+interrupted note fades instead of being cut).
+
+**BEND: notes, as on an MPE controller (0.4).** MONO no longer plays the tracker's line as it is.
+Each note has a centre (the mean of its first 40 ms, then drifting over 300 ms) and the playing
+only bends it, within ±1.5 semitones, smoothed over 12 ms. BEND sets how much: 100 % every bend
+and vibrato, 0 % the note dead steady. A step (3 frames that agree, 0.7 st away in FOLLOW) is a
+new note at once; NOTES takes its notes from the attacks, and from a step only in a note's first
+40 ms (its start was read on a harmonic) or out of the bend's reach (a slurred note). With BEND
+at 100 % the output is as close to the playing as before (mean error on the sung phrase
+0.115 → 0.109 st, jitter 0.058 → 0.051 st per 10 ms; guitar, shofar, trumpet: within 0.005 st
+of before). Lower, the notes settle: Pluck en notes at 15 %, 0.131 → 0.026 st and a jitter of
+0.010. 27 presets play below 100 % (plucks, basses, keys, harmonies, percussive textures).
+
 **Harmony (0.3).** Up to three more voices at ±24 semitones from the played note, each with
 its level and pan. With QUANTIZE on they land in the scale: an interval out of it goes to
 the nearer degree, between two towards the played note (a "+4" is a minor third in minor,
@@ -144,16 +167,16 @@ playing's dynamics and brightness.
 |---|---|
 | **MONO / POLY** | at the top: one line (voice, solo) or chords (piano, guitar). In POLY the controls of the line (TRACK / FIXED, GLIDE, FIXED NOTE, STEADY, VOICED ONLY, SENSITIVITY, FOLLOW / NOTES, LEGATO, RELEASE) are hidden |
 | **SOURCE** | INPUT GAIN (with the sweet spot on the meter), COMPRESS; the pitch roll (the played note and the harmonies over the last 5 s, the input's own pitch dotted) |
-| **PITCH** | TRACK / FIXED, TRANSPOSE (±24 st), FINE, GLIDE, QUANTIZE (Off, Chromatic and the 35 scales of Ableton Live's list, from Major to Messiaen 7) and KEY, TUNE (how hard QUANTIZE pulls), FIXED NOTE, RANGE |
+| **PITCH** | TRACK / FIXED, TRANSPOSE (±24 st), FINE, GLIDE, QUANTIZE (Off, Chromatic and the 35 scales of Ableton Live's list, from Major to Messiaen 7) and KEY, TUNE (how hard QUANTIZE pulls), BEND (MONO: how much the playing bends each note around its centre), FIXED NOTE, RANGE |
 | **NOTES** (tab) | FOLLOW / NOTES, LEGATO, ATTACK, DECAY, SUSTAIN, RELEASE, DYNAMICS (each note at its attack's level, or the playing's level throughout) |
 | **HARMONY** (tab NOTES) | H1 – H3: on, INTERVAL (±24 st), LEVEL, PAN |
 | **DELAY** (tab FX) | MIX, TIME or SYNC + DIVISION, FEEDBACK, TONE, PING-PONG |
 | **REVERB** (tab FX) | MIX, SIZE, DECAY, DAMP, PRE-DELAY |
 | **MOD** (tab) | two slots: SOURCE, TARGET, RATE or SYNC + DIVISION (1/32 to eight bars, on the host's grid while it plays), AMOUNT, the shape drawn with the value now. Nineteen targets: pitch, position, cutoff, resonance, formant shift, level, drive, breath, detune, WT spread, width, imprint (FORMANT), sub, tone, pan, mix, delay mix, delay feedback, reverb mix. The control a MOD moves shows its whole swing on its bar and where the MOD has it now |
-| **PRESETS** | ◀ ▶ and the menu; **LOCK** keeps what a preset, INIT or the dice would change: MIX, OUTPUT, LATENCY, MONO / POLY, TRANSPOSE, FINE, RANGE, QUANTIZE + KEY, TUNE, INPUT GAIN, COMPRESS, GATE (a padlock on each locked control; also from a control's right-click menu). Kept with the session, and the default of new instances |
-| **RANDOM** (the dice, top right) | a new sound: table, position, formant, transpose (an octave or not), unison, filter, colour, envelope, harmony, the two MODs, delay and reverb, each in a range where it stays musical. The playing settings (gate, sensitivity, steady, latency, mode) and the locked controls stay |
+| **PRESETS** | ◀ ▶ and the menu; **LOCK** keeps what a preset, INIT or the dice would change: MIX, OUTPUT, LATENCY, MONO / POLY, TRANSPOSE, FINE, RANGE, QUANTIZE + KEY, TUNE, INPUT GAIN, COMPRESS, GATE. Any single control too: the padlock in its corner (on hover), Alt + right-click, or L over it, or its right-click menu. Kept with the session, and the default of new instances |
+| **RANDOM** (the dice, top right) | a new sound: table, position, formant, transpose (an octave or not), unison, filter, colour, envelope, harmony, the two MODs, delay and reverb, each in a range where it stays musical. The playing settings (gate, sensitivity, steady, latency, mode) and the locked controls stay. The two rolls before are kept: ◂ #002 under the name brings one back (locked controls still stay) |
 | **TABLE** | 52 factory tables or your own; drag the drawing up / down (or the wheel over it) to move through the frames; POSITION, TRACK (the input's brightness moves the position), FORMANT (imprint of the input's formants), FORMANT SHIFT |
-| **SOURCE** (TABLE card) | TABLE, SPECTRAL or SAMPLE, with a sound file (FILE / FOLDER / arrows, 30 s at most, saved in the session). Its note is found on load (YIN, median of its periodic frames; C4 when it has none), in about 0.2 s for 10 s. SPECTRAL turns it into a wavetable along its time (up to 256 frames: the energy around each harmonic of the local pitch, the phases of its loudest moment): the sample's timbre at any pitch, perfectly steady, travelled at SCAN (100 % = its own speed); the formants still apply. SAMPLE replays the file from its own note to each voice's (octave mip-maps: no aliasing up to four octaves up), looped just after its loudest moment (crossfaded, a whole number of periods). START, SCAN, LOOP; drag the drawing to move START. Every note (MONO NOTES, POLY) starts it again; in FOLLOW, an attack. Measured on a trumpet, a shofar, a guitar and saws: in tune within 0.35 st on a sung phrase, in both modes |
+| **SOURCE** (TABLE card) | TABLE, SPECTRAL or SAMPLE, with a sound file (FILE / FOLDER / arrows, 30 s at most, saved in the session). Its note is found on load (YIN, median of its periodic frames; C4 when it has none), in about 0.2 s for 10 s. SPECTRAL turns it into a wavetable along its time (up to 256 frames: the energy around each harmonic of the local pitch, the phases of its loudest moment): the sample's timbre at any pitch, perfectly steady, travelled at SCAN (100 % = its own speed); the formants still apply. SAMPLE replays the file from its own note to each voice's (octave mip-maps: no aliasing up to four octaves up), looped just after its loudest moment (crossfaded, a whole number of periods). START, END (LOOP off), LOOP A / B (set from the file on load, kept by a preset), X-FADE (the loop's crossfade, of half the loop or 0.5 s at most), FADE IN (from each note's start) and FADE OUT (before END), SCAN (SPECTRAL), LOOP; drag their lines on the drawing sideways, or the drawing up / down for START. Every note (MONO NOTES, POLY) starts it again; in FOLLOW, an attack. Measured on a trumpet, a shofar, a guitar and saws: in tune within 0.35 st on a sung phrase, in both modes |
 | **UNISON** | VOICES 1 – 8, DETUNE, WT SPREAD (each voice at another position), WIDTH |
 | **FILTER** | TYPE (OFF and the nine models), LP / BP / HP / NOTCH, CUTOFF (20 Hz – 20 kHz), RESONANCE, DRIVE, KEY TRACK, ENVELOPE, and its response drawn live (the cutoff where KEY and ENV have moved it) |
 | **DETECT** (POLY) | GATE (the quietest note that can start), SENSITIVITY (how readily the network counts a key as played; 50 % as calibrated) |

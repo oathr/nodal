@@ -135,6 +135,7 @@ struct Settings {
     float transpose = 0.0f;  // semitones, fine included
     int quantize = 0, key = 0;
     float tune = 1.0f;       // how far QUANTIZE pulls: 0 the pitch as played, 1 on the note
+    float bend = 1.0f;       // MONO: how much of the playing's pitch moves (bends, vibrato) goes on around the note's centre
     float fixedNote = 48.0f, glideS = 0.02f;
     float rangeLow = 12.0f, rangeHigh = 108.0f;  // RANGE (MIDI notes): octaves folded inside; C0..C8 = off
     // NOTES
@@ -161,6 +162,10 @@ struct Settings {
     float sampleStart = 0.0f;  // where each note starts in the sample, 0..1
     float sampleScan = 1.0f;   // SPECTRAL: the timbre's speed through the sample (1 = its own)
     bool sampleLoop = true;
+    float sampleEnd = 1.0f;                    // SAMPLE / SPECTRAL: where it stops (fraction), LOOP off
+    float loopStart = 0.6f, loopEnd = 0.9f;    // the loop (fractions; the processor sets them from the file)
+    float loopXfade = 0.5f;                    // the loop's crossfade (of the longest it can be)
+    float fadeInS = 0.0f, fadeOutS = 0.01f;    // SAMPLE: each note's fade in from START, the fade out before END
     // FILTER: model (Filter::Model, 0 = off), response, cutoff, resonance, drive; KEY 0..1:
     // the cutoff follows the synth's note (1: it moves with it, relative to C4); ENV -1..1:
     // the playing's level opens (+) or closes (-) the filter, up to 5 octaves.
@@ -236,7 +241,10 @@ public:
         onsetPowerCoef_ = smoothingCoef(0.005f, sampleRate);
         onsetStep_ = std::max(1, int(0.0025f * sampleRate));
         onsetHoldoff_ = int(0.06f * sampleRate);
-        duckCoef_ = smoothingCoef(0.02f, sampleRate);
+        duckCoef_ = smoothingCoef(0.008f, sampleRate);
+        gainCoef_ = smoothingCoef(0.002f, sampleRate);
+        bendCoef_ = smoothingCoef(0.012f, float(sampleRate) / float(std::max(1, analyzer_.hop())));
+        centreDriftCoef_ = smoothingCoef(0.3f, float(sampleRate) / float(std::max(1, analyzer_.hop())));
         reset();
     }
 
@@ -249,7 +257,9 @@ public:
             for (auto& v : l.voices) v.reset();
             l.env = Adsr{};
             l.on = l.live = l.glide = false;
-            l.velocity = 0.0f;
+            l.velocity = l.velocityStart = 0.0f;
+            l.gainNow = -1.0f;
+            l.hasCentre = false;
             l.age = 0;
             l.count = 0;
             l.cap = 1.0e9f;
@@ -354,7 +364,8 @@ public:
         const bool fxReverb = s.reverbMix > 0.0f || reverbMixT_ > 0.0f || !reverbFx_.idle();
         sampleNow_ = sample_.load(std::memory_order_acquire);
         const Sample* sm = s.source == int(Source::Sample) ? sampleNow_ : nullptr;  // SAMPLE: the voices read it
-        const bool smLoop = s.sampleLoop;
+        const SampleRegion smRegion = sm != nullptr ? sm->region(s.sampleStart, s.sampleEnd, s.loopStart, s.loopEnd, s.sampleLoop,
+                                                                   s.loopXfade, s.fadeInS, s.fadeOutS) : SampleRegion{};
         const double smStep = sm != nullptr ? double(sm->rate) / double(sm->rootHz) : 0.0;  // its samples per cycle of the voice
         blockSample_ = 0;
         for (int n = 0; n < numSamples; ++n, ++blockSample_) {
@@ -406,7 +417,7 @@ public:
                 sampleAttack_ = true;  // SAMPLE / SPECTRAL in FOLLOW: the sample starts again
                 if (!onset_ && notes) {
                     Layer& held = layers_[size_t(current_)];
-                    held.cap = levelNow_;
+                    held.cap = held.gainNow >= 0.0f ? held.gainNow : levelNow_;
                     held.damped = true;
                 }
                 onset_ = true;
@@ -438,7 +449,8 @@ public:
                     }
                     float own = layer.levelStart + (layer.levelEnd - layer.levelStart) * w;
                     if (compress && own > 1.0e-7f) own = dbToGain(compressDb(gainToDb(own)));
-                    amp = e * (s.dynamics * own + (1.0f - s.dynamics) * layer.velocity);
+                    const float velocity = layer.velocityStart + (layer.velocity - layer.velocityStart) * w;  // no step: no click
+                    amp = e * layer.smooth(s.dynamics * own + (1.0f - s.dynamics) * velocity, gainCoef_);
                 } else if (notes) {
                     // An attack whose pitch is not known yet: the note sounding now does not take
                     // its loudness (it would play the new attack on its own, wrong, pitch).
@@ -450,7 +462,8 @@ public:
                         layer.live = false;
                         continue;
                     }
-                    amp = e * layer.duck * std::min(layer.cap, s.dynamics * level + (1.0f - s.dynamics) * layer.velocity);
+                    const float velocity = layer.velocityStart + (layer.velocity - layer.velocityStart) * w;
+                    amp = e * layer.duck * layer.smooth(std::min(layer.cap, s.dynamics * level + (1.0f - s.dynamics) * velocity), gainCoef_);
                 }
                 float l = 0.0f, r = 0.0f;
                 if (amp > 1.0e-7f) {
@@ -459,7 +472,7 @@ public:
                             Voice& vo = layer.voices[size_t(v)];
                             const float inc = vo.incStart + (vo.incEnd - vo.incStart) * w;
                             const float g = vo.gainStart + (vo.gainEnd - vo.gainStart) * w;
-                            const float sample = readSample(vo, *sm, double(inc) * smStep, smLoop) * g;
+                            const float sample = readSample(vo, *sm, double(inc) * smStep, smRegion) * g;
                             l += sample * vo.panL;
                             r += sample * vo.panR;
                             vo.advance(inc);
@@ -484,7 +497,7 @@ public:
                     for (int v = 0; v < layer.count; ++v) {
                         Voice& vo = layer.voices[size_t(v)];
                         const float inc = vo.incStart + (vo.incEnd - vo.incStart) * w;
-                        if (sm != nullptr) advanceSample(vo, *sm, double(inc) * smStep, smLoop);
+                        if (sm != nullptr) advanceSample(vo, *sm, double(inc) * smStep, smRegion);
                         vo.advance(inc);
                     }
                 }
@@ -600,6 +613,7 @@ private:
         float midi = 60.0f, pos = 0.25f, panL = 1.0f, panR = 1.0f;
         int quantised = -1000, octave = 0;
         double samplePos = 0.0, oldPos = 0.0;  // SAMPLE: where it reads, and where it read before a restart
+        double played = 0.0;                   // SAMPLE: how much of the file the note has read (its FADE IN)
         int fadeLeft = 0;                      // SAMPLE: samples left of that crossfade
         void reset() {
             a.fill(0.0f);
@@ -624,6 +638,27 @@ private:
         bool live = false;  // sounding (held or releasing)
         bool glide = false; // its first hop starts from the previous note's pitches (GLIDE)
         float velocity = 0.0f, noteMidi = 60.0f;
+        float velocityStart = 0.0f;  // the velocity at the hop's start: it is ramped over the hop like the level
+        // The note's gain but its envelope, smoothed over 2 ms: a velocity, a level or a cap that
+        // jumps never clicks. Negative: a fresh note, which starts on its target.
+        float gainNow = -1.0f;
+        // MONO, as MPE: the note's centre (found over its first 40 ms, then drifting slowly) and its
+        // bend around it (smoothed; a slip of the tracking far from the centre is not followed).
+        float centre = 60.0f, bendNow = 0.0f, bendTarget = 0.0f;
+        int refineHops = 0, farHops = 0, recentCount = 0;
+        bool hasCentre = false;
+        std::array<float, 16> recent{};  // FOLLOW: the last 80 ms of voiced pitches, for a new note
+        void newCentre(float midi) {
+            centre = midi;
+            bendNow = bendTarget = 0.0f;
+            refineHops = 1;
+            farHops = recentCount = 0;  // (recent: its 3 last frames, for a step)
+            hasCentre = true;
+        }
+        float smooth(float target, float coef) {
+            gainNow = gainNow < 0.0f ? target : gainNow + coef * (target - gainNow);
+            return gainNow;
+        }
         float cap = 1.0e9f, duck = 1.0f;  // interrupted by an attack: its level held, then faded
         bool damped = false;
         int age = 0, count = 0, unison = 1;
@@ -740,7 +775,9 @@ private:
         l.duck = 1.0f;
         l.damped = false;
         l.velocity = velocity;
+        if (!stillSounding) l.velocityStart = velocity, l.gainNow = -1.0f;
         l.noteMidi = midi;
+        l.newCentre(midi);
         l.age = 0;
         l.restart = true;
         readout_.notes.store(readout_.notes.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
@@ -779,7 +816,7 @@ private:
             // A new pitch held for two hops without an attack: a new note (or a glide, LEGATO).
             // (FIXED: the synth's pitch does not move, only attacks start notes.)
             if (voiced && !s.fixedPitch && std::abs(midi - cur.noteMidi) > 0.8f) {
-                if (s.legato) cur.noteMidi = midi, changeHops_ = 0;
+                if (s.legato) cur.noteMidi = midi, cur.newCentre(midi), changeHops_ = 0;
                 else if (++changeHops_ >= 2) {
                     startNote(midi, std::max(hopLevel, 0.7f * cur.velocity));
                     changeHops_ = 0;
@@ -797,6 +834,44 @@ private:
         } else if (voiced && loud && !onset_) {
             startNote(midi, hopLevel);  // a note that swells in without an attack
         }
+    }
+
+    // MONO, once per hop, as an MPE controller does: the note keeps a centre and the playing's
+    // pitch only bends it. The centre is the mean of its first 40 ms (the attack's first frames are
+    // rough), then follows the playing's drift over ~300 ms. Far from it (1.5 st) for less than
+    // 15 ms: a slip of the tracking (an octave, a fifth), not followed. In FOLLOW the centre moves
+    // to a new note when the median of the last 80 ms is 0.6 st away (a vibrato's median stays on
+    // its note), or at once when far away for 15 ms; in NOTES the note logic starts the new note.
+    // BEND: how much of the bend reaches the synth.
+    void centreLogic(Layer& l, const Frame& f, bool follow) {
+        if (!l.hasCentre) l.newCentre(f.midi);
+        const bool voiced = f.confidence >= 0.5f;
+        if (voiced) {
+            // The analyser's STEADY has already dropped the slips (an octave, a fifth for a few ms):
+            // what is left is the playing. A step: the last 3 frames agree (within a quarter tone)
+            // away from the centre. FOLLOW takes it as a new note at once (as before the centre);
+            // NOTES in a note's first 40 ms (its start was read wrong), later only out of the bend's
+            // reach (a note slurred with no attack). Anything else bends the note around its centre.
+            const bool early = l.refineHops < 8;
+            const float dev = f.midi - l.centre;
+            l.recent[size_t(l.recentCount++ % 3)] = f.midi;
+            bool step = false;
+            float mean = f.midi;
+            if (l.recentCount >= 3) {
+                const float a = l.recent[0], b = l.recent[1], c = l.recent[2];
+                mean = (a + b + c) / 3.0f;
+                step = std::max({a, b, c}) - std::min({a, b, c}) < 0.5f && std::abs(mean - l.centre) > (early ? 0.35f : follow ? 0.7f : 1.5f);
+            }
+            if (follow && std::abs(dev) > 1.5f) {
+                l.newCentre(f.midi);
+            } else if (step) {
+                l.newCentre(mean);
+            } else if (std::abs(dev) <= 1.5f) {
+                l.centre += (early ? 1.0f / float(++l.refineHops) : centreDriftCoef_) * dev;
+                l.bendTarget = std::clamp(f.midi - l.centre, -1.5f, 1.5f);
+            }
+        }
+        l.bendNow += bendCoef_ * (l.bendTarget - l.bendNow);
     }
 
     // POLY, once per hop: the tracker's keys become notes. A key struck: a note on a free layer
@@ -840,7 +915,10 @@ private:
                 if (slot < 0) continue;
             }
             Layer& l = layers_[size_t(slot)];
-            if (!again) {
+            // No layer free: the one taken over goes on from where it is (its level and its phases;
+            // only the pitch moves), as in MONO: cut to silence, it would click.
+            const bool takenOver = !again && l.live && l.env.value > 1.0e-4f;
+            if (!again && !takenOver) {
                 for (int v = 0; v < kLayerVoices; ++v) {
                     Voice& vo = l.voices[size_t(v)];
                     vo.started = false;
@@ -856,6 +934,9 @@ private:
             l.key = m;
             l.noteMidi = float(m);
             l.velocity = k.level;
+            if (!again && !takenOver) l.velocityStart = k.level, l.gainNow = -1.0f;
+            if (takenOver)
+                for (auto& vo : l.voices) vo.quantised = -1000;
             l.levelEnd = k.level;
             l.age = 0;
             l.restart = true;
@@ -998,6 +1079,7 @@ private:
 
         // The level this hop (for the notes' velocity and their end).
         const float hopLevel = levelNow_;
+        for (auto& l : layers_) l.velocityStart = l.velocity;
         if (poly != polyWasOn_) {  // MONO <-> POLY: the layers start again
             for (auto& l : layers_) l.live = l.on = false, l.key = -1;
             current_ = 0;
@@ -1022,6 +1104,7 @@ private:
             onset_ = false;
         }
         sampleAttack_ = false;
+        if (!poly && !s.fixedPitch) centreLogic(layers_[size_t(current_)], lead, !notes);
         readout_.inputDb.store(gainToDb(std::max(inPeak_, 1.0e-6f)), std::memory_order_relaxed);
         inPeak_ = 0.0f;
 
@@ -1062,12 +1145,12 @@ private:
             // goes back and forth through the loop.
             if (smHop != nullptr) {
                 if (layer.restart) {
-                    layer.scan = s.sampleStart;
+                    layer.scan = s.sampleStart;  // START, then SCAN through the sound
                     layer.scanDir = 1.0f;
                 } else if (s.source == int(Source::Spectral)) {
                     layer.scan += layer.scanDir * s.sampleScan * float(hop_) / sampleRate_ * smHop->rate / float(std::max(1, smHop->length));
-                    const float a = smHop->loopStartFraction(), b = smHop->loopEndFraction();
-                    if (!s.sampleLoop) layer.scan = std::min(layer.scan, 1.0f);
+                    const float a = std::min(s.loopStart, s.loopEnd), b = std::max(s.loopStart, s.loopEnd);
+                    if (!s.sampleLoop || b - a < 0.002f) layer.scan = std::min(layer.scan, std::max(s.sampleStart, s.sampleEnd));
                     else if (layer.scanDir > 0.0f && layer.scan > b) layer.scan = std::max(a, 2.0f * b - layer.scan), layer.scanDir = -1.0f;
                     else if (layer.scanDir < 0.0f && layer.scan < a) layer.scan = std::min(b, 2.0f * a - layer.scan), layer.scanDir = 1.0f;
                 }
@@ -1094,7 +1177,9 @@ private:
 
                 // Pitch: tracked (or fixed), transposed (+ the harmony's interval), folded into
                 // RANGE, pulled towards the scale by TUNE, glided, modulated, detuned.
-                float raw = poly ? layer.noteMidi + polyDetune + s.transpose : s.fixedPitch ? s.fixedNote : frame.midi + s.transpose;
+                float raw = poly ? layer.noteMidi + polyDetune + s.transpose
+                          : s.fixedPitch ? s.fixedNote
+                          : layer.centre + std::clamp(s.bend, 0.0f, 1.0f) * layer.bendNow + s.transpose;
                 if (h >= 0) raw += s.harmony[size_t(h)].semitones;
                 float target = raw;
                 if (poly) {
@@ -1129,10 +1214,10 @@ private:
                 if (smHop != nullptr && s.source == int(Source::Sample)) {
                     // SAMPLE: an attack starts it again from START, the old reading fading out (no click).
                     if (layer.restart || !vo.started) {
-                        const int end = s.sampleLoop ? smHop->loopEnd : smHop->length;
                         if (vo.started) vo.oldPos = vo.samplePos, vo.fadeLeft = kSampleFade;
                         else vo.fadeLeft = 0;
-                        vo.samplePos = double(std::clamp(s.sampleStart, 0.0f, 1.0f)) * double(std::max(0, end - 1));
+                        vo.samplePos = double(std::clamp(s.sampleStart, 0.0f, 1.0f)) * double(std::max(0, smHop->length - 1));
+                        vo.played = 0.0;
                     }
                     pos = float(vo.samplePos / double(std::max(1, smHop->length)));  // the timbre there (the plate, the drawing)
                 }
@@ -1194,21 +1279,26 @@ private:
 
     // SAMPLE: one voice's sample, `step` of its samples per output sample.
     static constexpr int kSampleFade = 256;
-    static void advanceSample(Voice& vo, const Sample& sm, double step, bool loop) {
-        vo.samplePos += step;
-        if (loop && sm.loopEnd > sm.loopStart && vo.samplePos >= double(sm.loopEnd)) vo.samplePos -= double(sm.loopEnd - sm.loopStart);
-        else if (vo.samplePos > double(sm.length + 4)) vo.samplePos = double(sm.length + 4);  // over: silent
+    static void advanceSample(Voice& vo, const Sample& sm, double step, const SampleRegion& r) {
+        const auto move = [&](double& p) {
+            p += step;
+            if (r.loop && p >= r.b) p -= r.b - r.a;
+            else if (!r.loop && p > r.end) p = r.end;  // over: silent
+            else if (p > double(sm.length + 4)) p = double(sm.length + 4);
+        };
+        move(vo.samplePos);
+        vo.played += step;
         if (vo.fadeLeft > 0) {
-            vo.oldPos += step;
-            if (loop && sm.loopEnd > sm.loopStart && vo.oldPos >= double(sm.loopEnd)) vo.oldPos -= double(sm.loopEnd - sm.loopStart);
+            move(vo.oldPos);
             --vo.fadeLeft;
         }
     }
-    static float readSample(Voice& vo, const Sample& sm, double step, bool loop) {
+    static float readSample(Voice& vo, const Sample& sm, double step, const SampleRegion& r) {
         const int m = Sample::mipFor(step);
-        float x = sm.read(m, vo.samplePos, loop);
-        if (vo.fadeLeft > 0) x += float(vo.fadeLeft) * (1.0f / float(kSampleFade)) * (sm.read(m, vo.oldPos, loop) - x);
-        advanceSample(vo, sm, step, loop);
+        float x = sm.read(m, vo.samplePos, r);
+        if (r.fadeIn > 0.0 && vo.played < r.fadeIn) x *= float(vo.played / r.fadeIn);
+        if (vo.fadeLeft > 0) x += float(vo.fadeLeft) * (1.0f / float(kSampleFade)) * (sm.read(m, vo.oldPos, r) - x);
+        advanceSample(vo, sm, step, r);
         return x;
     }
 
@@ -1367,7 +1457,7 @@ private:
     float onsetPower_ = 0.0f, onsetPowerCoef_ = 0.001f, onsetBefore_ = 0.0f;
     std::array<float, 16> onsetPast_{};  // the 5 ms power every 2.5 ms
     int onsetPastAt_ = 0, onsetCount_ = 0, onsetStep_ = 120;
-    float duckCoef_ = 0.001f;
+    float duckCoef_ = 0.001f, gainCoef_ = 0.01f, bendCoef_ = 0.2f, centreDriftCoef_ = 0.02f;
     int sinceOnset_ = 1 << 30, onsetHoldoff_ = 2880, pendingHops_ = 0, changeHops_ = 0, quietHops_ = 0;
     bool onset_ = false, onsetSeen_ = false, restartOnOnset_ = true;
     // MOD.

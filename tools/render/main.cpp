@@ -945,6 +945,7 @@ int main(int argc, char** argv) {
         return 2;
     }
     Setup setup(0);
+    bool loopSet = false;  // the sample's own loop unless --set loop_start / loop_end
     for (int i = 3; i + 1 < argc; i += 2) {
         if (!std::strcmp(argv[i], "--preset")) setup = Setup(std::atoi(argv[i + 1]));
         else if (!std::strcmp(argv[i], "--sample")) {
@@ -953,8 +954,10 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--set")) {
             const std::string kv = argv[i + 1];
             const auto eq = kv.find('=');
+            if (kv.rfind("loop_", 0) == 0) loopSet = true;
             setup.set(kv.substr(0, eq).c_str(), std::stof(kv.substr(eq + 1)));
         }
     }
+    if (gSample && !loopSet) setup.set("loop_start", gSample->loopStartFraction()).set("loop_end", gSample->loopEndFraction());
     return renderFile(argv[1], argv[2], setup);
 }
