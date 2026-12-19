@@ -26,6 +26,13 @@ if(NODAL_BUILD_RENDER)
   else()
     target_compile_options(nodal_render PRIVATE -Wall -Wextra -O3)
   endif()
+  # The same with cycle counts per stage (--profile).
+  add_executable(nodal_render_prof tools/render/main.cpp)
+  target_link_libraries(nodal_render_prof PRIVATE nodal_dsp)
+  target_compile_definitions(nodal_render_prof PRIVATE NODAL_PROFILE=1)
+  if(MSVC)
+    target_compile_options(nodal_render_prof PRIVATE /O2)
+  endif()
 endif()
 
 if(NODAL_BUILD_PLUGIN)

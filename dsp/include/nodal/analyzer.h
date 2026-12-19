@@ -9,6 +9,7 @@ namespace nodal {
 
 // What the analyser knows about one moment of the input (one hop, ~5.3 ms).
 constexpr int kEnvPoints = 128;  // spectral envelope, 20 Hz .. 20 kHz, log-spaced
+constexpr int kInputHarmonics = 128;  // MORPH: the input's own harmonics, measured
 
 inline float envPointHz(int i) { return 20.0f * std::pow(1000.0f, float(i) / float(kEnvPoints - 1)); }
 // Fractional envelope index of a frequency (log2 domain).
@@ -26,6 +27,10 @@ struct Frame {
     float tiltA = 0, tiltB = 0;  // envelope's broad slope: dB = A + B * octaves above 1 kHz
     float midi = 57.0f;     // the pitch the synth plays (MIDI), after STEADY
     std::array<float, kEnvPoints> env{};  // dB, tilt removed, peak at 0 dB
+    // MORPH: the input's harmonics (power in dB, their sum at 0 dB; -120 where none was found),
+    // from the last voiced frame.
+    std::array<float, kInputHarmonics> harm{};
+    bool hasHarm = false;
 };
 
 // Pitch: YIN (de Cheveigné & Kawahara 2002) with its difference function computed from an
@@ -35,12 +40,13 @@ struct Frame {
 class Analyzer {
 public:
     static constexpr int kHistory = 512;  // frames kept for SPRAY (2.7 s)
-    static constexpr int kSteadyMax = 64;  // STEADY's window, in frames (2 x 120 ms at 44.1 / 48 kHz: 45)
+    static constexpr int kSteadyMax = 256;  // STEADY's window, in frames (2 x 120 ms at 48 kHz: 45, 180 in ULTRA)
 
-    void prepare(float sampleRate) {
+    // hopsPerWindow: 8 (STANDARD, 5.3 ms at 48 kHz); 4, 16, 32 for the QUALITY modes.
+    void prepare(float sampleRate, int hopsPerWindow = 8) {
         sampleRate_ = sampleRate;
         size_ = sampleRate <= 50000.0f ? 2048 : sampleRate <= 100000.0f ? 4096 : 8192;
-        hop_ = size_ / 8;
+        hop_ = size_ / std::clamp(hopsPerWindow, 2, 64);
         fft_.prepare(size_);
         ring_.assign(size_t(size_), 0.0f);
         frame_.assign(size_t(size_), 0.0f);
@@ -75,6 +81,9 @@ public:
 
     int windowSize() const { return size_; }
     int hop() const { return hop_; }
+    // HIGH / ULTRA: every voiced pitch refined on its harmonics' spectral peaks (below).
+    void setHarmonicRefine(bool on) { harmonicRefine_ = on; }
+    int size() const { return size_; }
     void setThreshold(float t) { threshold_ = t; }
     // STEADY: quick round trips of the pitch are not followed. The median of the pitches over
     // the last 2 x `seconds` says where the line is; a pitch within 2.5 semitones of it (vibrato,
@@ -96,7 +105,7 @@ public:
         write_ = (write_ + 1) & (size_ - 1);
         if (++count_ < hop_) return false;
         count_ = 0;
-        analyse();
+        { NODAL_PROF(Analyse); analyse(); }
         steady(history_[size_t(head_)]);
         return true;
     }
@@ -220,6 +229,60 @@ private:
                 if (std::abs(refined / out.f0 - 1.0f) < 0.03f) out.f0 = lastF0_ = refined;
             }
         }
+        // HIGH / ULTRA: the pitch from the first 8 harmonics' peaks (log-parabolic, each divided by its
+        // number, weighted by its magnitude) where they stand clear of each other (4 bins apart):
+        // a few cents finer than YIN's lag on a steady note. Kept only within 3 % of YIN.
+        if (harmonicRefine_ && voiced && out.f0 <= 1500.0f && out.f0 >= 4.0f * binHz) {
+            double num = 0.0, den = 0.0;
+            float strongest = 0.0f;
+            for (int h = 1; h <= 8 && h * out.f0 < 0.45f * sampleRate_; ++h) {
+                const int centre = int(std::lround(h * out.f0 / binHz));
+                if (centre < 2 || centre > bins - 2) break;
+                int peakBin = centre;
+                for (int k = centre - 1; k <= centre + 1; ++k)
+                    if (magnitude_[size_t(k)] > magnitude_[size_t(peakBin)]) peakBin = k;
+                const float m = magnitude_[size_t(peakBin)];
+                strongest = std::max(strongest, m);
+                if (m < 0.01f * strongest) continue;  // 40 dB under the strongest: noise
+                const float a = std::log(magnitude_[size_t(peakBin - 1)] + 1.0e-9f), b = std::log(m + 1.0e-9f),
+                            c = std::log(magnitude_[size_t(peakBin + 1)] + 1.0e-9f);
+                const float denom = a - 2.0f * b + c;
+                if (denom >= 0.0f) continue;  // not a peak
+                const float f = (float(peakBin) + std::clamp(0.5f * (a - c) / denom, -0.5f, 0.5f)) * binHz;
+                num += double(m) * f / h;
+                den += m;
+            }
+            if (den > 0.0) {
+                const float refined = float(num / den);
+                if (std::abs(refined / out.f0 - 1.0f) < 0.03f) out.f0 = lastF0_ = refined;
+            }
+        }
+        // MORPH: each harmonic's peak (the largest bin within a bin of h x f0), in dB; the sum
+        // of their powers set to 0 dB; a third of the last voiced frame mixed in (in dB) so a
+        // single frame's noise does not flicker the timbre.
+        if (voiced) {
+            double total = 0.0;
+            int count = 0;
+            for (int h = 1; h <= kInputHarmonics; ++h) {
+                const float bin = float(h) * out.f0 / binHz;
+                if (bin > float(bins - 2) || float(h) * out.f0 > 0.45f * sampleRate_) break;
+                const int c = int(std::lround(bin));
+                const float m = std::max({magnitude_[size_t(c - 1)], magnitude_[size_t(c)], magnitude_[size_t(c + 1)]});
+                harmPower_[size_t(h - 1)] = m * m;
+                total += double(m) * m;
+                count = h;
+            }
+            const float norm = total > 1.0e-20 ? float(10.0 * std::log10(total)) : 0.0f;
+            const bool blend = previous.hasHarm;
+            for (int h = 0; h < kInputHarmonics; ++h) {
+                const float db = h < count ? std::max(-120.0f, 10.0f * std::log10(harmPower_[size_t(h)] + 1.0e-20f) - norm) : -120.0f;
+                out.harm[size_t(h)] = blend ? 0.67f * db + 0.33f * previous.harm[size_t(h)] : db;
+            }
+            out.hasHarm = count > 0 && total > 1.0e-20;
+        } else {
+            out.harm = previous.harm;
+            out.hasHarm = previous.hasHarm;
+        }
         const float centroidHz = centroidDen > 0.0 ? float(centroidNum / centroidDen) * binHz : 1000.0f;
         const float reference = voiced ? out.f0 : 200.0f;
         out.brightness = std::clamp(std::log2(std::max(centroidHz, 1.0f) / reference) / 5.0f, 0.0f, 1.0f);
@@ -261,6 +324,8 @@ private:
     float sampleRate_ = 48000.0f, threshold_ = 0.15f, windowGain_ = 1.0f;
     std::array<float, kSteadyMax> recentMidi_{}, scratch_{};
     int recentPos_ = 0, recentCount_ = 0, steadyFrames_ = 0;
+    bool harmonicRefine_ = false;
+    std::array<float, kInputHarmonics> harmPower_{};
     int size_ = 2048, hop_ = 256, write_ = 0, head_ = 0, count_ = 0;
     RealFft fft_;
     std::vector<float> ring_, frame_, padded_, windowed_, window_, corr_, energy_, cmnd_, magnitude_;

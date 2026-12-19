@@ -30,7 +30,8 @@ enum Scale {
     LydianAugmented, LydianDominant, SuperLocrian, Spanish8, Bhairav, HungarianMinor, Hirajoshi, InSen, Iwato, Kumoi,
     PelogSelisir, PelogTembung, Messiaen3, Messiaen4, Messiaen5, Messiaen6, Messiaen7
 };
-enum Breath { Flute, Air, Whisper, Input };
+enum Breath { Flute, Air, Whisper, Input, White, Pink, Brown, Tape, Vinyl, Hum, Radio, Dust, InputAttacks, InputAir, InputReso };
+enum MorphMode { Smooth, WipeUp, WipeDown };
 constexpr double voices(int n) { return n - 1; }
 // An AKWF table by its name (the TABLE menu's index).
 inline double akwf(const char* name) {
@@ -327,6 +328,39 @@ inline const std::vector<Preset>& all() {
          {{"mode", 1}, {"formant", 0.0}, {"breath", 0.0}, {"table", FM}, {"position", 0.4}, {"voices", voices(1)}, {"transpose", tSemitones(12)}, {"attack", tAttack(0.002)}, {"decay", tDecay(2.0)}, {"sustain", 0.0}, {"note_release", tDecay(1.5)}, {"dynamics", 0.8}, {"reverb_mix", 0.45}, {"reverb_size", 0.8}, {"output", tOutput(7)}}},
         {"POLY", "Éclats sombres", "Une table en éclats, filtre diode qui grogne, la position qui dérive.",
          {{"mode", 1}, {"formant", 0.0}, {"breath", 0.0}, {"table", Shards}, {"position", 0.3}, {"voices", voices(2)}, {"detune", tDetune(10)}, {"transpose", tSemitones(-12)}, {"attack", tAttack(0.1)}, {"decay", tDecay(1.0)}, {"sustain", 0.8}, {"note_release", tDecay(0.8)}, {"dynamics", 0.6}, {"filter_type", Diode}, {"filter_cutoff", tFilter(1200)}, {"filter_res", 0.5}, {"mod1_source", Triangle}, {"mod1_target", Position}, {"mod1_rate", tModRate(0.1)}, {"mod1_amount", tBipolar(0.4)}, {"reverb_mix", 0.3}, {"output", tOutput(6.6)}}},
+        // MORPH (the input's own harmonics) and COLOR's noises.
+        {"MORPH", "Ombre de l'entrée", "À mi-chemin : la table garde sa forme, l'entrée y met sa couleur et son souffle.",
+         {{"table", Vowel}, {"position", 0.4}, {"formant", 0.0}, {"voices", voices(1)}, {"morph", 0.5}, {"reverb_mix", 0.15}}},
+        {"MORPH", "Peau neuve", "Le timbre de l'entrée lui-même, sur la note recalée : son propre son, juste.",
+         {{"table", Basic}, {"formant", 0.0}, {"voices", voices(1)}, {"morph", 1.0}, {"breath", 0.0}}},
+        {"MORPH", "Aube", "Les graves viennent de l'entrée, les aigus restent en éclats de verre.",
+         {{"table", Shards}, {"position", 0.35}, {"formant", 0.0}, {"voices", voices(2)}, {"detune", tDetune(8)}, {"morph", 0.55}, {"morph_mode", WipeUp},
+          {"reverb_mix", 0.25}}},
+        {"MORPH", "Crépuscule", "L'inverse : l'orgue en bas, la brillance de l'entrée en haut.",
+         {{"table", Organ}, {"position", 0.3}, {"formant", 0.0}, {"voices", voices(2)}, {"detune", tDetune(6)}, {"morph", 0.55}, {"morph_mode", WipeDown},
+          {"reverb_mix", 0.2}}},
+        {"MATIÈRE", "Flûte naturelle", "Un souffle de vraie flûte : le jet qui bat avec la note, le tube qui sonne, un chiff à chaque attaque.",
+         {{"table", akwf("Flute 1")}, {"position", 0.5}, {"formant", 0.3}, {"voices", voices(1)}, {"breath", 0.6}, {"breath_mode", Flute},
+          {"reverb_mix", 0.2}}},
+        {"MATIÈRE", "Cassette", "Le souffle d'une bande qui respire, un peu de saturation, les aigus un peu tassés.",
+         {{"table", Basic}, {"position", 0.55}, {"voices", voices(2)}, {"detune", tDetune(7)}, {"breath", 0.45}, {"breath_mode", Tape},
+          {"breath_follow", 0.3}, {"breath_tone", 0.4}, {"drive", 0.15}, {"tone", tTone(7000)}}},
+        {"MATIÈRE", "Vinyle chaud", "Un orgue sur un disque qui craque, un lit de surface qui ne suit pas le jeu.",
+         {{"table", Organ}, {"position", 0.4}, {"voices", voices(2)}, {"detune", tDetune(5)}, {"breath", 0.55}, {"breath_mode", Vinyl},
+          {"breath_follow", 0.0}, {"tone", tTone(6000)}}},
+        {"MATIÈRE", "Radio lointaine", "Une impulsion filtrée comme un poste, l'onde qui vient et repart sous la neige.",
+         {{"table", Pulse}, {"position", 0.3}, {"voices", voices(1)}, {"breath", 0.5}, {"breath_mode", Radio}, {"breath_follow", 0.5},
+          {"breath_width", 0.2}, {"filter_type", DigitalFilter}, {"filter_mode", 1}, {"filter_cutoff", tFilter(1400)}, {"filter_res", 0.35}, {"output", tOutput(4.5)}}},
+        {"MATIÈRE", "Ampli qui ronfle", "Une synchro saturée et le 50 Hz d'un vieil ampli dessous.",
+         {{"table", Sync}, {"position", 0.45}, {"voices", voices(1)}, {"breath", 0.4}, {"breath_mode", Hum}, {"breath_follow", 0.0},
+          {"breath_width", 0.0}, {"drive", 0.4}, {"output", tOutput(-4.5)}}},
+        {"MATIÈRE", "Attaques vraies", "Le synthé tient la note, mais chaque attaque est celle de l'entrée : le bec, le coup d'archet, le médiator.",
+         {{"table", Hollow}, {"position", 0.3}, {"voices", voices(2)}, {"detune", tDetune(6)}, {"breath", 0.65}, {"breath_mode", InputAttacks}}},
+        {"MATIÈRE", "Souffle chanté", "Le bruit de l'entrée (souffle, consonnes) sonne sur la note du synthé.",
+         {{"table", Basic}, {"position", 0.6}, {"voices", voices(1)}, {"breath", 0.7}, {"breath_mode", InputReso}, {"reverb_mix", 0.2}}},
+        {"MATIÈRE", "Poussière", "Un pad doux et quelques grains de poussière, en stéréo large.",
+         {{"table", Choir}, {"position", 0.5}, {"voices", voices(4)}, {"detune", tDetune(12)}, {"width", 1.0}, {"breath", 0.5}, {"breath_mode", Dust},
+          {"breath_follow", 0.3}, {"release", tRelease(1.2)}, {"reverb_mix", 0.3}}},
     };
     return list;
 }

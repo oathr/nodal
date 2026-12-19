@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "fft.h"
+#include "simd.h"
 
 #if defined(_M_X64) || defined(__x86_64__) || defined(__SSE2__)
 #include <xmmintrin.h>
@@ -120,6 +121,13 @@ public:
                 wih_ = ti;
                 whh_ = th;
             }
+            // Interval output transposed to [rank][out], onset weights to [note][head][in]: contiguous
+            // multiply-adds over the 64 features.
+            for (int d = 0; d < kD; ++d)
+                for (int r = 0; r < kR; ++r) iowT_[size_t(r * kD + d)] = iow_[size_t(d * kR + r)];
+            for (int p = 0; p < kNotes; ++p)
+                for (int k = 0; k < 3; ++k)
+                    for (int d = 0; d < kD; ++d) onwT_[size_t((p * 3 + k) * kD + d)] = onw_[size_t((p * kD + d) * 3 + k)];
             // Pointwise weights transposed to [in][out] for the inner loops.
             for (int l = 1; l < kLayers; ++l) {
                 std::array<float, kC * kC> t{};
@@ -269,20 +277,20 @@ private:
     static constexpr int kStages = 13;
     void runStage(int stage) {
         switch (stage) {
-            case 0: frontend(0); break;
-            case 1: frontend(1); layer0(); break;
-            case 9: gather(); break;
-            case 10: intervals(); break;
-            case 11: gru(0, kNotes / 2); break;
+            case 0: { NODAL_PROF(MpeFront); frontend(0); } break;
+            case 1: { { NODAL_PROF(MpeFront); frontend(1); } NODAL_PROF(MpeConv); layer0(); } break;
+            case 9: { NODAL_PROF(MpeGather); gather(); } break;
+            case 10: { NODAL_PROF(MpeIntervals); intervals(); } break;
+            case 11: { NODAL_PROF(MpeGru); gru(0, kNotes / 2); } break;
             case 12:
-                gru(kNotes / 2, kNotes);
+                { NODAL_PROF(MpeGru); gru(kNotes / 2, kNotes); }
                 logit_ = logitW_;
                 onset_ = onsetW_;
                 level_ = levelW_;
                 silent_ = silentW_;
                 ++frames_;
                 break;
-            default: separable(stage - 1); break;  // 2..8: layers 1..7
+            default: { NODAL_PROF(MpeConv); separable(stage - 1); } break;  // 2..8: layers 1..7
         }
     }
 
@@ -319,68 +327,163 @@ private:
         silentW_ = s2 / n - m * m < 2.511886431509582e-10;
     }
 
+    // The feature maps are rows of kRow floats: the 300 bands at kPad, zeros around them (as far as
+    // the widest dilation reaches, 3 x 64 bands), so no tap needs a bounds test.
+    static constexpr int kPad = 192, kOut = 304, kRow = kPad + kOut + kPad;  // kOut: 300 rounded up to 16
+    static constexpr int kDil[kLayers] = {1, 1, 2, 4, 8, 16, 32, 64};
+    float* row(std::array<float, kC * kRow>& a, int c) { return a.data() + size_t(c * kRow + kPad); }
+
     void layer0() {
         // Layer 0: conv 3 x 7 over (2 previous frames, this one), 2 -> 24 channels, ReLU.
-        // cache_[l] holds the layer's input for frames t-2, t-1 (2 x channels x bands).
+        // cache_[l] holds the layer's input for frames t-2, t-1, t (channels rows each).
         auto& c0 = cache_[0];
-        for (int ci = 0; ci < 2; ++ci) std::memcpy(&c0[2][size_t(ci * kBands)], feat_[ci], sizeof(float) * kBands);
+        for (int ci = 0; ci < 2; ++ci) std::memcpy(row(c0[2], ci), feat_[ci], sizeof(float) * kBands);
+#ifdef NODAL_X64
+        if (simd::avx2()) layer0Avx();
+        else
+#endif
         for (int co = 0; co < kC; ++co) {
-            float* out = &h_[size_t(co * kBands)];
+            float* out = row(h_, co);
             for (int f = 0; f < kBands; ++f) out[f] = b0_[size_t(co)];
             for (int ci = 0; ci < 2; ++ci)
                 for (int kt = 0; kt < 3; ++kt) {
-                    const float* in = &c0[size_t(kt)][size_t(ci * kBands)];
+                    const float* in = row(c0[size_t(kt)], ci);
                     for (int kf = 0; kf < 7; ++kf) {
                         const float w = w0_[size_t(((co * 2 + ci) * 3 + kt) * 7 + kf)];
-                        const int off = kf - 3, f0 = std::max(0, -off), f1 = std::min(kBands, kBands - off);
-                        for (int f = f0; f < f1; ++f) out[f] += w * in[f + off];
+                        const float* src = in + (kf - 3);
+                        for (int f = 0; f < kBands; ++f) out[f] += w * src[f];
                     }
                 }
             for (int f = 0; f < kBands; ++f) out[f] = std::max(0.0f, out[f]);
         }
+        clearTails(h_);
         shiftCache(0, 2);
     }
 
     // Layer l (1..7): h += ReLU(pointwise(depthwise 3 x 7, dilation d)).
     void separable(int l) {
-        static constexpr int kDil[kLayers] = {1, 1, 2, 4, 8, 16, 32, 64};
+        auto& c = cache_[size_t(l)];
+        std::memcpy(c[2].data(), h_.data(), sizeof(float) * kC * kRow);
+#ifdef NODAL_X64
+        if (simd::avx2()) separableAvx(l);
+        else
+#endif
         {
-            auto& c = cache_[size_t(l)];
-            std::memcpy(c[2].data(), h_.data(), sizeof(float) * kC * kBands);
             const int d = kDil[l];
             for (int ch = 0; ch < kC; ++ch) {
-                float* out = &dwOut_[size_t(ch * kBands)];
+                float* out = &dwOut_[size_t(ch * kOut)];
                 for (int f = 0; f < kBands; ++f) out[f] = dwb_[size_t(l)][size_t(ch)];
                 for (int kt = 0; kt < 3; ++kt) {
-                    const float* in = &c[size_t(kt)][size_t(ch * kBands)];
+                    const float* in = row(c[size_t(kt)], ch);
                     for (int kf = 0; kf < 7; ++kf) {
                         const float w = dw_[size_t(l)][size_t((ch * 3 + kt) * 7 + kf)];
-                        const int off = (kf - 3) * d, f0 = std::max(0, -off), f1 = std::min(kBands, kBands - off);
-                        for (int f = f0; f < f1; ++f) out[f] += w * in[f + off];
+                        const float* src = in + (kf - 3) * d;
+                        for (int f = 0; f < kBands; ++f) out[f] += w * src[f];
                     }
                 }
             }
             for (int co = 0; co < kC; ++co) {
-                float* acc = &pwOut_[size_t(co * kBands)];
+                float* acc = &pwOut_[size_t(co * kOut)];
                 for (int f = 0; f < kBands; ++f) acc[f] = pwb_[size_t(l)][size_t(co)];
             }
             for (int ci = 0; ci < kC; ++ci) {
-                const float* in = &dwOut_[size_t(ci * kBands)];
+                const float* in = &dwOut_[size_t(ci * kOut)];
                 for (int co = 0; co < kC; ++co) {
                     const float w = pw_[size_t(l)][size_t(ci * kC + co)];
-                    float* acc = &pwOut_[size_t(co * kBands)];
+                    float* acc = &pwOut_[size_t(co * kOut)];
                     for (int f = 0; f < kBands; ++f) acc[f] += w * in[f];
                 }
             }
-            for (size_t i = 0; i < h_.size(); ++i) h_[i] += std::max(0.0f, pwOut_[i]);
-            shiftCache(l, kC);
+            for (int co = 0; co < kC; ++co) {
+                float* h = row(h_, co);
+                const float* acc = &pwOut_[size_t(co * kOut)];
+                for (int f = 0; f < kBands; ++f) h[f] += std::max(0.0f, acc[f]);
+            }
+        }
+        shiftCache(l, kC);
+    }
+    // Bands 300..303 of each row back to 0 (the vector loops write 304).
+    void clearTails(std::array<float, kC * kRow>& a) {
+        for (int c = 0; c < kC; ++c) std::fill(row(a, c) + kBands, row(a, c) + kOut, 0.0f);
+    }
+
+#ifdef NODAL_X64
+    // Each output vector of 8 bands accumulates all its taps in a register; the pointwise mix
+    // keeps 6 output channels x 16 bands in registers while it reads the 24 inputs.
+    NODAL_AVX2_FN void layer0Avx() {
+        auto& c0 = cache_[0];
+        const __m256 zero = _mm256_setzero_ps();
+        for (int co = 0; co < kC; ++co) {
+            float* out = row(h_, co);
+            const float* w = &w0_[size_t(co * 2 * 3 * 7)];
+            for (int f = 0; f < kOut; f += 8) {
+                __m256 acc = _mm256_set1_ps(b0_[size_t(co)]);
+                for (int ci = 0; ci < 2; ++ci)
+                    for (int kt = 0; kt < 3; ++kt) {
+                        const float* in = row(c0[size_t(kt)], ci) + f - 3;
+                        const float* wk = w + (ci * 3 + kt) * 7;
+                        for (int kf = 0; kf < 7; ++kf) acc = _mm256_fmadd_ps(_mm256_set1_ps(wk[kf]), _mm256_loadu_ps(in + kf), acc);
+                    }
+                _mm256_storeu_ps(out + f, _mm256_max_ps(acc, zero));
+            }
         }
     }
+    NODAL_AVX2_FN void separableAvx(int l) {
+        auto& c = cache_[size_t(l)];
+        const int d = kDil[l];
+        for (int ch = 0; ch < kC; ++ch) {
+            float* out = &dwOut_[size_t(ch * kOut)];
+            const float* w = &dw_[size_t(l)][size_t(ch * 21)];
+            __m256 wv[21];
+            for (int i = 0; i < 21; ++i) wv[i] = _mm256_set1_ps(w[i]);
+            const float* in0 = row(c[0], ch) - 3 * d;
+            const float* in1 = row(c[1], ch) - 3 * d;
+            const float* in2 = row(c[2], ch) - 3 * d;
+            const __m256 bias = _mm256_set1_ps(dwb_[size_t(l)][size_t(ch)]);
+            for (int f = 0; f < kOut; f += 8) {
+                __m256 a = bias, b = _mm256_setzero_ps(), e = _mm256_setzero_ps();
+                for (int kf = 0; kf < 7; ++kf) {
+                    a = _mm256_fmadd_ps(wv[kf], _mm256_loadu_ps(in0 + f + kf * d), a);
+                    b = _mm256_fmadd_ps(wv[7 + kf], _mm256_loadu_ps(in1 + f + kf * d), b);
+                    e = _mm256_fmadd_ps(wv[14 + kf], _mm256_loadu_ps(in2 + f + kf * d), e);
+                }
+                _mm256_storeu_ps(out + f, _mm256_add_ps(_mm256_add_ps(a, b), e));
+            }
+        }
+        const __m256 zero = _mm256_setzero_ps();
+        const float* pw = pw_[size_t(l)].data();  // [in][out]
+        for (int co = 0; co < kC; co += 6) {
+            for (int f = 0; f < kOut; f += 16) {
+                __m256 acc[6][2];
+                for (int j = 0; j < 6; ++j) acc[j][0] = acc[j][1] = _mm256_set1_ps(pwb_[size_t(l)][size_t(co + j)]);
+                for (int ci = 0; ci < kC; ++ci) {
+                    const float* in = &dwOut_[size_t(ci * kOut + f)];
+                    const __m256 x0 = _mm256_loadu_ps(in), x1 = _mm256_loadu_ps(in + 8);
+                    const float* wr = pw + ci * kC + co;
+                    for (int j = 0; j < 6; ++j) {
+                        const __m256 wj = _mm256_set1_ps(wr[j]);
+                        acc[j][0] = _mm256_fmadd_ps(wj, x0, acc[j][0]);
+                        acc[j][1] = _mm256_fmadd_ps(wj, x1, acc[j][1]);
+                    }
+                }
+                for (int j = 0; j < 6; ++j) {
+                    float* h = row(h_, co + j) + f;
+                    _mm256_storeu_ps(h, _mm256_add_ps(_mm256_loadu_ps(h), _mm256_max_ps(acc[j][0], zero)));
+                    _mm256_storeu_ps(h + 8, _mm256_add_ps(_mm256_loadu_ps(h + 8), _mm256_max_ps(acc[j][1], zero)));
+                }
+            }
+        }
+        clearTails(h_);
+    }
+#endif
 
     void gather() {
         // Harmonic gather: v[p] = ReLU(sum_k u[3p + band_k] W_k + bias + note bias).
         for (int c = 0; c < kC; ++c)
-            for (int f = 0; f < kBands; ++f) u_[size_t(f * kC + c)] = h_[size_t(c * kBands + f)];
+            for (int f = 0; f < kBands; ++f) u_[size_t(f * kC + c)] = h_[size_t(c * kRow + kPad + f)];
+#ifdef NODAL_X64
+        if (simd::avx2()) return gatherAvx();
+#endif
         for (int p = 0; p < kNotes; ++p) {
             float* v = &v_[size_t(p * kD)];
             for (int d = 0; d < kD; ++d) v[d] = gb_[size_t(d)] + nb_[size_t(p * kD + d)];
@@ -399,9 +502,12 @@ private:
         }
     }
 
+    static constexpr int kOff[kOffsets] = {0, 1, -1, 2, -2, 5, -5, 7, -7, 12, -12, 19, -19, 24, -24};
     void intervals() {
         // Intervals: m[p] = ReLU(sum_o v[p + o] W_o + bias); v = LayerNorm(v + out(m)).
-        static constexpr int kOff[kOffsets] = {0, 1, -1, 2, -2, 5, -5, 7, -7, 12, -12, 19, -19, 24, -24};
+#ifdef NODAL_X64
+        if (simd::avx2()) return intervalsAvx();
+#endif
         for (int p = 0; p < kNotes; ++p) {
             float m[kR];
             for (int r = 0; r < kR; ++r) m[r] = ib_[size_t(r)];
@@ -437,6 +543,9 @@ private:
 
     // GRU of keys [from, to) (PyTorch gates r, z, n), then their presence and onset heads.
     void gru(int from, int to) {
+#ifdef NODAL_X64
+        if (simd::avx2()) return gruAvx(from, to);
+#endif
         for (int p = from; p < to; ++p) {
             const float* x = &z_[size_t(p * kD)];
             float* h = &gruState_[size_t(p * kD)];
@@ -471,10 +580,137 @@ private:
         }
     }
 
+#ifdef NODAL_X64
+    // The same three stages with the features in registers (8 x 8 floats), AVX2 + FMA.
+    NODAL_AVX2_FN void gatherAvx() {
+        for (int p = 0; p < kNotes; ++p) {
+            __m256 acc[8];
+            for (int j = 0; j < 8; ++j) acc[j] = _mm256_add_ps(_mm256_loadu_ps(&gb_[size_t(8 * j)]), _mm256_loadu_ps(&nb_[size_t(p * kD + 8 * j)]));
+            for (int k = 0; k < kHarmonics; ++k) {
+                const int band = 3 * p + harmonicBand_[size_t(k)];
+                if (band < 0 || band >= kBands) continue;
+                const float* u = &u_[size_t(band * kC)];
+                for (int c = 0; c < kC; ++c) {
+                    const float x = u[c];
+                    if (x == 0.0f) continue;
+                    const __m256 vx = _mm256_set1_ps(x);
+                    const float* w = &gw_[size_t((k * kC + c) * kD)];
+                    for (int j = 0; j < 8; ++j) acc[j] = _mm256_fmadd_ps(vx, _mm256_loadu_ps(w + 8 * j), acc[j]);
+                }
+            }
+            float* v = &v_[size_t(p * kD)];
+            const __m256 zero = _mm256_setzero_ps();
+            for (int j = 0; j < 8; ++j) _mm256_storeu_ps(v + 8 * j, _mm256_max_ps(acc[j], zero));
+        }
+    }
+    NODAL_AVX2_FN void intervalsAvx() {
+        const __m256 zero = _mm256_setzero_ps();
+        for (int p = 0; p < kNotes; ++p) {
+            __m256 m0 = _mm256_loadu_ps(&ib_[0]), m1 = _mm256_loadu_ps(&ib_[8]);
+            for (int o = 0; o < kOffsets; ++o) {
+                const int q = p + kOff[o];
+                if (q < 0 || q >= kNotes) continue;
+                const float* v = &v_[size_t(q * kD)];
+                for (int d = 0; d < kD; ++d) {
+                    const float x = v[d];
+                    if (x == 0.0f) continue;
+                    const __m256 vx = _mm256_set1_ps(x);
+                    const float* w = &iw_[size_t((o * kD + d) * kR)];
+                    m0 = _mm256_fmadd_ps(vx, _mm256_loadu_ps(w), m0);
+                    m1 = _mm256_fmadd_ps(vx, _mm256_loadu_ps(w + 8), m1);
+                }
+            }
+            alignas(32) float m[kR];
+            _mm256_store_ps(m, _mm256_max_ps(m0, zero));
+            _mm256_store_ps(m + 8, _mm256_max_ps(m1, zero));
+            const float* v = &v_[size_t(p * kD)];
+            __m256 acc[8];
+            for (int j = 0; j < 8; ++j) acc[j] = _mm256_add_ps(_mm256_loadu_ps(v + 8 * j), _mm256_loadu_ps(&iob_[size_t(8 * j)]));
+            for (int r = 0; r < kR; ++r) {
+                const __m256 vm = _mm256_set1_ps(m[r]);
+                const float* w = &iowT_[size_t(r * kD)];
+                for (int j = 0; j < 8; ++j) acc[j] = _mm256_fmadd_ps(vm, _mm256_loadu_ps(w + 8 * j), acc[j]);
+            }
+            __m256 sum = acc[0];
+            for (int j = 1; j < 8; ++j) sum = _mm256_add_ps(sum, acc[j]);
+            const float mean = simd::hsum(sum) / float(kD);
+            const __m256 vmean = _mm256_set1_ps(mean);
+            __m256 var = _mm256_setzero_ps();
+            for (int j = 0; j < 8; ++j) {
+                acc[j] = _mm256_sub_ps(acc[j], vmean);
+                var = _mm256_fmadd_ps(acc[j], acc[j], var);
+            }
+            const __m256 inv = _mm256_set1_ps(1.0f / std::sqrt(simd::hsum(var) / float(kD) + 1.0e-5f));
+            float* out = &z_[size_t(p * kD)];
+            for (int j = 0; j < 8; ++j)
+                _mm256_storeu_ps(out + 8 * j, _mm256_fmadd_ps(_mm256_mul_ps(acc[j], inv), _mm256_loadu_ps(&lnw_[size_t(8 * j)]),
+                                                              _mm256_loadu_ps(&lnb_[size_t(8 * j)])));
+        }
+    }
+    // e^x for 8 floats (Cephes' expf: within 2 ulp), then 1 / (1 + e^-x).
+    NODAL_AVX2_FN static __m256 expAvx(__m256 x) {
+        x = _mm256_min_ps(_mm256_max_ps(x, _mm256_set1_ps(-87.0f)), _mm256_set1_ps(88.0f));
+        __m256 fx = _mm256_floor_ps(_mm256_fmadd_ps(x, _mm256_set1_ps(1.44269504088896341f), _mm256_set1_ps(0.5f)));
+        x = _mm256_fnmadd_ps(fx, _mm256_set1_ps(0.693359375f), x);
+        x = _mm256_fnmadd_ps(fx, _mm256_set1_ps(-2.12194440e-4f), x);
+        __m256 y = _mm256_set1_ps(1.9875691500e-4f);
+        y = _mm256_fmadd_ps(y, x, _mm256_set1_ps(1.3981999507e-3f));
+        y = _mm256_fmadd_ps(y, x, _mm256_set1_ps(8.3334519073e-3f));
+        y = _mm256_fmadd_ps(y, x, _mm256_set1_ps(4.1665795894e-2f));
+        y = _mm256_fmadd_ps(y, x, _mm256_set1_ps(1.6666665459e-1f));
+        y = _mm256_fmadd_ps(y, x, _mm256_set1_ps(5.0000001201e-1f));
+        y = _mm256_fmadd_ps(y, _mm256_mul_ps(x, x), _mm256_add_ps(x, _mm256_set1_ps(1.0f)));
+        const __m256i e = _mm256_slli_epi32(_mm256_add_epi32(_mm256_cvtps_epi32(fx), _mm256_set1_epi32(127)), 23);
+        return _mm256_mul_ps(y, _mm256_castsi256_ps(e));
+    }
+    NODAL_AVX2_FN static __m256 sigmoidAvx(__m256 x) {
+        const __m256 one = _mm256_set1_ps(1.0f);
+        return _mm256_div_ps(one, _mm256_add_ps(one, expAvx(_mm256_sub_ps(_mm256_setzero_ps(), x))));
+    }
+    NODAL_AVX2_FN void gruAvx(int from, int to) {
+        for (int p = from; p < to; ++p) {
+            const float* x = &z_[size_t(p * kD)];
+            float* h = &gruState_[size_t(p * kD)];
+            alignas(32) float gi[3 * kD], gh[3 * kD];
+            for (int gb = 0; gb < 3 * kD; gb += 32) {
+                __m256 ai[4], ah[4];
+                for (int j = 0; j < 4; ++j) {
+                    ai[j] = _mm256_loadu_ps(&bih_[size_t(gb + 8 * j)]);
+                    ah[j] = _mm256_loadu_ps(&bhh_[size_t(gb + 8 * j)]);
+                }
+                for (int d = 0; d < kD; ++d) {
+                    const __m256 vx = _mm256_set1_ps(x[d]), vh = _mm256_set1_ps(h[d]);
+                    const float* wi = &wih_[size_t(d * 3 * kD + gb)];
+                    const float* wh = &whh_[size_t(d * 3 * kD + gb)];
+                    for (int j = 0; j < 4; ++j) {
+                        ai[j] = _mm256_fmadd_ps(vx, _mm256_loadu_ps(wi + 8 * j), ai[j]);
+                        ah[j] = _mm256_fmadd_ps(vh, _mm256_loadu_ps(wh + 8 * j), ah[j]);
+                    }
+                }
+                for (int j = 0; j < 4; ++j) {
+                    _mm256_store_ps(gi + gb + 8 * j, ai[j]);
+                    _mm256_store_ps(gh + gb + 8 * j, ah[j]);
+                }
+            }
+            const __m256 one = _mm256_set1_ps(1.0f), two = _mm256_set1_ps(2.0f);
+            for (int d = 0; d < kD; d += 8) {
+                const __m256 r = sigmoidAvx(_mm256_add_ps(_mm256_load_ps(gi + d), _mm256_load_ps(gh + d)));
+                const __m256 zz = sigmoidAvx(_mm256_add_ps(_mm256_load_ps(gi + kD + d), _mm256_load_ps(gh + kD + d)));
+                const __m256 pre = _mm256_fmadd_ps(r, _mm256_load_ps(gh + 2 * kD + d), _mm256_load_ps(gi + 2 * kD + d));
+                const __m256 n = _mm256_sub_ps(_mm256_mul_ps(two, sigmoidAvx(_mm256_mul_ps(two, pre))), one);  // tanh
+                const __m256 hd = _mm256_loadu_ps(h + d);
+                _mm256_storeu_ps(h + d, _mm256_fmadd_ps(zz, _mm256_sub_ps(hd, n), n));  // (1 - z) n + z h
+            }
+            for (int k = 0; k < kHeads; ++k) logitW_[size_t(p * kHeads + k)] = prnb_[size_t(p * kHeads + k)] + simd::dotAvx(&prw_[size_t(k * kD)], h, kD);
+            for (int k = 0; k < 3; ++k) onsetW_[size_t(p * 3 + k)] = onb_[size_t(p * 3 + k)] + simd::dotAvx(&onwT_[size_t((p * 3 + k) * kD)], h, kD);
+        }
+    }
+#endif
+
     void shiftCache(int layer, int channels) {
         auto& c = cache_[size_t(layer)];
-        std::memcpy(c[0].data(), c[1].data(), sizeof(float) * size_t(channels * kBands));
-        std::memcpy(c[1].data(), c[2].data(), sizeof(float) * size_t(channels * kBands));
+        std::memcpy(c[0].data(), c[1].data(), sizeof(float) * size_t(channels * kRow));
+        std::memcpy(c[1].data(), c[2].data(), sizeof(float) * size_t(channels * kRow));
     }
     static float sigmoid(float x) { return 1.0f / (1.0f + std::exp(-x)); }
 
@@ -498,7 +734,7 @@ private:
     std::array<float, kNotes * kD> nb_{};
     std::array<float, kOffsets * kD * kR> iw_{};
     std::array<float, kR> ib_{};
-    std::array<float, kD * kR> iow_{};
+    std::array<float, kD * kR> iow_{}, iowT_{};
     std::array<float, 3 * kD * kD> wih_{}, whh_{};
     std::array<float, 3 * kD> bih_{}, bhh_{};
     std::array<float, kHeads * kD> prw_{};
@@ -506,15 +742,17 @@ private:
     std::array<float, kNotes * kHeads> prnb_{};
 
     // Per-layer input cache: frames t-2, t-1, t (channels x bands each; layer 0 uses 2 channels).
-    std::array<std::array<std::array<float, kC * kBands>, 3>, kLayers> cache_{};
-    std::array<float, kC * kBands> h_{}, dwOut_{}, pwOut_{}, u_{};
+    std::array<std::array<std::array<float, kC * kRow>, 3>, kLayers> cache_{};
+    std::array<float, kC * kRow> h_{};
+    std::array<float, kC * kOut> dwOut_{}, pwOut_{};
+    std::array<float, kC * kBands> u_{};
     std::array<float, kNotes * kD> v_{}, z_{}, gruState_{};
     std::array<float, kNotes * kHeads> logit_{}, logitW_{};
     std::vector<float> snap_;
     float feat_[2][kBands]{};
     int stage_ = -1, untilStage_ = 0, stride_ = 24;
     bool silentW_ = true;
-    std::array<float, kNotes * kD * 3> onw_{};
+    std::array<float, kNotes * kD * 3> onw_{}, onwT_{};
     std::array<float, kNotes * 3> onb_{}, onset_{}, onsetW_{};
     std::array<float, kBands> band_{};
     std::array<float, kNotes> level_{}, levelW_{};

@@ -15,6 +15,9 @@
 #include "../../dsp/include/nodal/mpe.h"
 #include <fstream>
 #include <memory>
+#if defined(_M_X64) || defined(__x86_64__)
+#include <xmmintrin.h>
+#endif
 
 using namespace nodal;
 
@@ -31,6 +34,7 @@ struct Setup {
 };
 
 void render(Engine& e, Stereo& audio, int block = 256) {
+    e.applyQuality();
     for (size_t at = 0; at < audio.size(); at += size_t(block)) {
         const int n = int(std::min<size_t>(size_t(block), audio.size() - at));
         e.process(audio.left.data() + at, audio.right.data() + at, n);
@@ -220,8 +224,8 @@ void measureCpu() {
 // its spectral centroid and its share above 4 kHz, per mode.
 void measureBreath() {
     std::printf("\n== Breath colour (A4 voice-like source, breath alone) ==\n");
-    const char* names[] = {"Flute", "Air", "Whisper", "Input"};
-    for (int mode = 0; mode < 4; ++mode) {
+    const auto& names = params::kBreathModes;
+    for (int mode = 0; mode < int(names.size()); ++mode) {
         const Stereo source = voiceLike(48000.0f, {69, 69}, 1.0f, -14.0f);
         Stereo with = source, without = source;
         for (Stereo* s : {&with, &without}) {
@@ -261,7 +265,7 @@ void measureBreath() {
             part += std::pow(double(low.left[i]) - without.left[i], 2.0);
         }
         std::printf("  %-8s centroid %5.0f Hz, above 4 kHz %4.1f %%, on the harmonics %4.1f %%; level vs synth: %+5.1f dB at 100 %%, %+5.1f dB at 15 %%\n",
-                    names[mode], num / den, 100.0 * high / den, 100.0 * harm / den, 10.0 * std::log10(full / synth), 10.0 * std::log10(part / synth));
+                    names[size_t(mode)].c_str(), num / den, 100.0 * high / den, 100.0 * harm / den, 10.0 * std::log10(full / synth), 10.0 * std::log10(part / synth));
     }
 }
 
@@ -506,6 +510,90 @@ void measureV03() {
 // synth sounds on a wrong pitch (more than a semitone from the new note while it is within
 // 20 dB of its peak), and how loud that wrong part is: FOLLOW as in 0.2 (STEADY not restarted
 // at an attack), FOLLOW now, NOTES.
+// QUALITY: a sung line with a fast vibrato (7 Hz, +-0.8 st) and leaps; the synth's note read
+// every 32 samples against the true pitch (at the lag that fits best), and the CPU, per mode.
+void measureQuality() {
+    std::printf("\n== QUALITY (vibrato 7 Hz +-0.8 st and leaps; the synth's note against the true pitch) ==\n");
+    const float rate = 48000.0f, noteS = 0.6f;
+    const std::vector<float> line = {57, 62, 55, 64, 60, 67, 59, 52};
+    Stereo in;
+    in.sampleRate = rate;
+    in.resize(size_t(noteS * rate * float(line.size())));
+    std::vector<float> truth(in.size());
+    double phase = 0.0;
+    for (size_t i = 0; i < in.size(); ++i) {
+        const float t = float(i) / rate;
+        const size_t k = std::min(line.size() - 1, size_t(t / noteS));
+        const float local = t - float(k) * noteS;
+        const float midi = line[k] + 0.8f * std::sin(kTwoPi * 7.0f * local) * std::min(1.0f, local / 0.1f);
+        truth[i] = midi;
+        phase += double(midiToHz(midi) / rate);
+        phase -= std::floor(phase);
+        float s = 0.0f;
+        for (int h = 1; h <= 8; ++h) s += std::sin(kTwoPi * float(h) * float(phase)) * std::exp(-0.35f * float(h - 1)) / float(h);
+        in.left[i] = in.right[i] = 0.3f * s * std::min(1.0f, local / 0.01f);
+    }
+    { Engine warm; warm.prepare(rate, 0); }  // the factory tables, built once, out of the timing
+    for (int q = 0; q < Engine::kQualities; ++q) {
+        Engine e;
+        e.prepare(rate, q);
+        e.setSettings(Setup(0).set("glide", 0.0f).set("quality", float(q)).set("voices", 0.0f).settings());
+        Stereo out = in;
+        std::vector<float> read;
+        const auto t0 = std::chrono::steady_clock::now();
+        for (size_t at = 0; at + 32 <= out.size(); at += 32) {
+            e.process(out.left.data() + at, out.right.data() + at, 32);
+            read.push_back(e.readout().midi[0].load());
+        }
+        const double cpu = 100.0 * std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() / (double(in.size()) / rate);
+        double best = 1e9, bestLag = 0;
+        for (int lag = 0; lag <= int(0.08f * rate); lag += 32) {
+            double err = 0.0;
+            int n = 0;
+            for (size_t j = 0; j < read.size(); ++j) {
+                const long at = long(j * 32 + 32) - lag;
+                if (at < 0 || at >= long(truth.size())) continue;
+                const float local = std::fmod(float(at) / rate, noteS);
+                if (local < 0.12f) continue;  // the leaps themselves: ATTACKS measures them
+                err += std::abs(read[j] - truth[size_t(at)]);
+                ++n;
+            }
+            if (n > 0 && err / n < best) best = err / n, bestLag = 1000.0 * lag / rate;
+        }
+        // Steady notes G1 .. G6 (harmonics 1/h): the mean error in cents once settled.
+        double cents = 0.0;
+        int notes = 0;
+        for (float m = 31.0f; m <= 91.0f; m += 5.0f) {
+            Stereo tone;
+            tone.sampleRate = rate;
+            tone.resize(size_t(0.5f * rate));
+            double ph = 0.0;
+            for (size_t i = 0; i < tone.size(); ++i) {
+                ph += double(midiToHz(m) / rate);
+                ph -= std::floor(ph);
+                float s = 0.0f;
+                for (int h = 1; h <= 10 && h * midiToHz(m) < 0.45f * rate; ++h) s += std::sin(kTwoPi * float(h) * float(ph)) / float(h);
+                tone.left[i] = tone.right[i] = 0.25f * s;
+            }
+            Engine t;
+            t.prepare(rate, q);
+            t.setSettings(Setup(0).set("glide", 0.0f).set("quality", float(q)).set("voices", 0.0f).settings());
+            double sum = 0.0;
+            int n = 0;
+            for (size_t at = 0; at + 32 <= tone.size(); at += 32) {
+                t.process(tone.left.data() + at, tone.right.data() + at, 32);
+                if (at > size_t(0.25f * rate)) sum += std::abs(t.readout().midi[0].load() - m) * 100.0, ++n;
+            }
+            cents += sum / std::max(1, n);
+            ++notes;
+        }
+        static const char* const names[] = {"ECO", "STANDARD", "HIGH", "ULTRA"};
+        std::printf("  %-9s steady notes G1..G6: %.2f cents on average\n", names[q], cents / notes);
+        std::printf("  %-9s hop %5.2f ms: vibrato followed within %.3f st on average (lag %.1f ms), CPU %.2f %%\n", names[q],
+                    1000.0 * e.analyzer().hop() / rate, best, bestLag, cpu);
+    }
+}
+
 void measureAttacks() {
     std::printf("\n== ATTACKS (plucked notes, leaps of 5 - 12 st, 48 kHz, ALIGNED) ==\n");
     const float rate = 48000.0f, noteS = 0.4f;
@@ -846,6 +934,9 @@ int renderFile(const std::string& inPath, const std::string& outPath, const Setu
 }  // namespace
 
 int main(int argc, char** argv) {
+#if defined(_M_X64) || defined(__x86_64__)
+    _mm_setcsr(_mm_getcsr() | 0x8040);  // denormals flushed, as the plugin does (ScopedNoDenormals): decaying tails cost nothing
+#endif
     // POLY's note network, for every engine made below.
     static std::vector<char> model;
     {
@@ -853,6 +944,83 @@ int main(int argc, char** argv) {
         std::ifstream f(wpath, std::ios::binary);
         model.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
         PolyTracker::setDefaultModel(model.data(), model.size());
+    }
+    if (argc >= 2 && !std::strcmp(argv[1], "--quality")) return measureQuality(), 0;
+    if (argc >= 2 && !std::strcmp(argv[1], "--breath")) return measureBreath(), 0;
+    if (argc >= 2 && !std::strcmp(argv[1], "--presetbreath")) return measurePresetBreath(), 0;
+    // --selftest: the FFT against a plain DFT, both ways, at the sizes NODAL uses (AVX2 or not).
+    if (argc >= 2 && !std::strcmp(argv[1], "--selftest")) {
+        bool ok = true;
+        for (int n : {16, 32, 64, 256, 1024, 4096}) {
+            RealFft f;
+            f.prepare(n);
+            std::vector<float> x(static_cast<size_t>(n)), y(static_cast<size_t>(n));
+            std::vector<Complex> X(static_cast<size_t>(n / 2 + 1));
+            for (int i = 0; i < n; ++i) x[size_t(i)] = std::sin(0.37f * float(i)) + 0.3f * std::cos(1.9f * float(i * i) / float(n)) + float(i % 7) * 0.01f;
+            f.forward(x.data(), X.data());
+            double err = 0.0, ref = 0.0;
+            for (int k = 0; k <= n / 2; ++k) {
+                double re = 0.0, im = 0.0;
+                for (int i = 0; i < n; ++i) {
+                    re += x[size_t(i)] * std::cos(2.0 * 3.14159265358979 * k * i / n);
+                    im -= x[size_t(i)] * std::sin(2.0 * 3.14159265358979 * k * i / n);
+                }
+                err += std::norm(std::complex<double>(re, im) - std::complex<double>(X[size_t(k)]));
+                ref += re * re + im * im;
+            }
+            f.inverse(X.data(), y.data());
+            double e2 = 0.0, x2 = 0.0;
+            for (int i = 0; i < n; ++i) e2 += double(y[size_t(i)] - x[size_t(i)]) * (y[size_t(i)] - x[size_t(i)]), x2 += double(x[size_t(i)]) * x[size_t(i)];
+            const double fdb = 10.0 * std::log10(err / ref + 1e-30), rdb = 10.0 * std::log10(e2 / x2 + 1e-30);
+            ok = ok && fdb < -100.0 && rdb < -100.0;
+            std::printf("FFT %5d (AVX2 %s): forward %.1f dB from the DFT, round trip %.1f dB\n", n, simd::avx2() ? "on" : "off", fdb, rdb);
+        }
+        std::printf("%s\n", ok ? "PASSED" : "FAILED");
+        return ok ? 0 : 1;
+    }
+    // --profile [in.wav]: where the time goes, stage by stage (nodal_render_prof only).
+    if (argc >= 2 && !std::strcmp(argv[1], "--profile")) {
+#ifdef NODAL_PROFILE
+        Stereo source;
+        std::string error;
+        if (argc >= 3 && !readWav(argv[2], source, error)) return std::printf("%s\n", error.c_str()), 1;
+        if (argc < 3) source = voiceLike(48000.0f, {48, 55, 60, 62, 67, 72, 0, 64}, 1.25f, -12.0f);
+        struct Case { const char* name; Setup setup; };
+        const std::vector<Case> cases = {{"preset 0 (2 voices)", Setup(0)},
+                                         {"preset 0, QUALITY ECO", Setup(0).set("quality", 0.0f)},
+                                         {"preset 0, QUALITY HIGH", Setup(0).set("quality", 2.0f)},
+                                         {"preset 0, QUALITY ULTRA", Setup(0).set("quality", 3.0f)},
+                                         {"8 voices, formant, breath", Setup(0).set("voices", 7).set("formant", 1.0f).set("breath", 1.0f).set("spread", 0.7f)},
+                                         {"POLY Piano de verre", Setup(72)},
+                                         {"POLY 8 voices", Setup(72).set("voices", 7)},
+                                         {"worst MONO", Setup(0).set("voices", 7).set("formant", 1.0f).set("breath", 1.0f).set("filter_type", 1.0f).set("filter_res", 0.9f)
+                                              .set("drive", 0.5f).set("tone", 0.6f).set("sub", 0.8f).set("articulation", 1.0f).set("note_release", 1.0f)
+                                              .set("harm1_on", 1.0f).set("harm2_on", 1.0f).set("harm3_on", 1.0f).set("delay_mix", 0.5f).set("reverb_mix", 0.5f)}};
+        for (const auto& c : cases) {
+            double best = 1.0e9;
+            unsigned long long acc[prof::Count] = {};
+            for (int run = 0; run < 3; ++run) {
+                Stereo in = source;
+                Engine e;
+                e.prepare(source.sampleRate);
+                e.setSettings(c.setup.settings());
+                std::fill(std::begin(prof::acc), std::end(prof::acc), 0ull);
+                const auto t0 = std::chrono::steady_clock::now();
+                render(e, in, 128);
+                const double used = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                if (used < best) best = used, std::copy(std::begin(prof::acc), std::end(prof::acc), std::begin(acc));
+            }
+            unsigned long long total = 0;
+            for (int i : {int(prof::Analyse), int(prof::Hop), int(prof::PolyPush), int(prof::PolyAnalyse), int(prof::Sample)}) total += acc[i];
+            const double cpu = 100.0 * best / (double(source.size()) / source.sampleRate);
+            std::printf("\n%s: %.2f %% of a core\n", c.name, cpu);
+            for (int i = 0; i < prof::Count; ++i)
+                if (acc[i] > 0) std::printf("  %-26s %5.1f %%  (%.2f %% of a core)\n", prof::names[i], 100.0 * double(acc[i]) / double(total), cpu * double(acc[i]) / double(total));
+        }
+        return 0;
+#else
+        return std::printf("--profile: use nodal_render_prof\n"), 1;
+#endif
     }
     if (argc >= 2 && !std::strcmp(argv[1], "--analyse")) {
         const auto t0 = std::chrono::steady_clock::now();
@@ -890,6 +1058,7 @@ int main(int argc, char** argv) {
         measurePresetBreath();
         measureFilter();
         measureAttacks();
+        measureQuality();
         measureV03();
         measureSteady();
         measureRange();

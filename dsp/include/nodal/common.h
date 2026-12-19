@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <vector>
 
+#include "prof.h"
+
 namespace nodal {
 
 constexpr float kPi = 3.14159265358979f;

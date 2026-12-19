@@ -97,7 +97,11 @@ inline const std::vector<std::string> kScales = [] {
     for (int s = 0; s < kScaleCount; ++s) list.push_back(scaleName(s));
     return list;
 }();
-inline const std::vector<std::string> kBreathModes = {"Flute", "Air", "Whisper", "Input"};
+// COLOR's noises (the first four kept their index: sessions and presets of 0.2 - 0.4).
+inline const std::vector<std::string> kBreathModes = {"Flute", "Air", "Whisper", "Input", "White", "Pink", "Brown", "Tape", "Vinyl",
+                                                      "Hum", "Radio", "Dust", "Input Attacks", "Input Air", "Input Reso"};
+inline const std::vector<std::string> kQuality = {"Eco", "Standard", "High", "Ultra"};
+inline const std::vector<std::string> kMorphModes = {"Smooth", "Wipe Up", "Wipe Down"};
 inline const std::vector<std::string> kSources = {"Table", "Spectral", "Sample"};
 inline const std::vector<std::string> kKeys = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
 inline const std::vector<std::string> kVoices = {"1", "2", "3", "4", "5", "6", "7", "8"};
@@ -189,6 +193,12 @@ inline const std::vector<Spec>& all() {
         {"loop_end", "Loop End", Kind::Float, 0.9f, {}, pct},
         {"loop_xfade", "Loop Crossfade", Kind::Float, 0.5f, {}, pct},
         {"sample_fade_in", "Sample Fade In", Kind::Float, 0.0f, {}, [](float t) { return t <= 0.0f ? std::string("off") : msText(sampleFadeS(t)); }},
+        {"quality", "Quality", Kind::Choice, 1.0f, kQuality},
+        {"breath_tone", "Breath Tone", Kind::Float, 0.5f, {}, [](float t) { return fmt("%+.0f %%", 200.0f * t - 100.0f); }},
+        {"breath_follow", "Breath Follow", Kind::Float, 1.0f, {}, pct},
+        {"breath_width", "Breath Width", Kind::Float, 1.0f, {}, pct},
+        {"morph", "Morph", Kind::Float, 0.0f, {}, [](float t) { return t <= 0.0f ? std::string("table") : fmt("%.0f %%", 100.0 * t); }},
+        {"morph_mode", "Morph Mode", Kind::Choice, 0.0f, kMorphModes},
         {"sample_fade_out", "Sample Fade Out", Kind::Float, tSampleFade(0.01f), {}, [](float t) { return t <= 0.0f ? std::string("off") : msText(sampleFadeS(t)); }},
         // UNISON
         {"voices", "Voices", Kind::Choice, 2.0f, kVoices},
@@ -270,14 +280,15 @@ inline Settings toSettings(const float* v) {
                                       "reverb_decay", "reverb_damp", "reverb_pre", "mode", "poly_sense",
                                       "mod1_sync", "mod1_div", "mod2_sync", "mod2_div", "source", "sample_start", "sample_scan",
                                       "sample_loop", "bend", "sample_end", "loop_start", "loop_end", "loop_xfade",
-                                      "sample_fade_in", "sample_fade_out"};
+                                      "sample_fade_in", "quality", "breath_tone", "breath_follow", "breath_width", "morph",
+                                      "morph_mode", "sample_fade_out"};
     enum { Mix, Output, Latency, PitchMode, Transpose, Fine, Glide, Quantize, Key, FixedNote, Table, Position, Track, Formant, FormantShift,
            Voices, Detune, Spread, Width, Freeze, Release, Gate, Voiced, Sensitivity, Sub, Breath, Tone, Drive, BreathMode, RangeLow, RangeHigh,
            Steady, FilterType, FilterMode, FilterCutoff, FilterRes, FilterDrive, FilterKey, FilterEnv, InputGain, Compress, Tune,
            Articulation, Legato, Attack, Decay, Sustain, NoteRelease, Dynamics, Harm1, Harm2 = Harm1 + 4, Harm3 = Harm2 + 4,
            Mod1 = Harm3 + 4, Mod2 = Mod1 + 4, DelayMix = Mod2 + 4, DelayTime, DelaySync, DelayDiv, DelayFeedback, DelayTone,
            DelayPingPong, ReverbMix, ReverbSize, ReverbDecay, ReverbDamp, ReverbPre, Mode, PolySense, Mod1Sync, Mod1Div, Mod2Sync, Mod2Div, Source, SampleStart, SampleScan,
-           SampleLoop, Bend, SampleEnd, LoopStart, LoopEnd, LoopXfade, SampleFadeIn, SampleFadeOut, Count };
+           SampleLoop, Bend, SampleEnd, LoopStart, LoopEnd, LoopXfade, SampleFadeIn, Quality, BreathTone, BreathFollow, BreathWidth, Morph, MorphMode, SampleFadeOut, Count };
     static_assert(Count == sizeof(ids) / sizeof(ids[0]));
     static const auto at = [] {
         std::vector<int> map;
@@ -380,6 +391,12 @@ inline Settings toSettings(const float* v) {
     s.loopXfade = f(LoopXfade);
     s.fadeInS = sampleFadeS(f(SampleFadeIn));
     s.fadeOutS = sampleFadeS(f(SampleFadeOut));
+    s.quality = c(Quality);
+    s.breathTone = 2.0f * f(BreathTone) - 1.0f;
+    s.breathFollow = f(BreathFollow);
+    s.breathWidth = f(BreathWidth);
+    s.morph = f(Morph);
+    s.morphMode = c(MorphMode);
     return s;
 }
 

@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "common.h"
+#include "simd.h"
 
 namespace nodal {
 
@@ -24,12 +25,14 @@ public:
         // Stage twiddles: for each butterfly length L >= 8, L/2 values e^{-2 pi i j / L}.
         twRe_.clear();
         twIm_.clear();
+        twImInv_.clear();
         stageOffset_.clear();
         for (int len = 8; len <= m_; len <<= 1) {
             stageOffset_.push_back(int(twRe_.size()));
             for (int j = 0; j < len / 2; ++j) {
                 twRe_.push_back(std::cos(kTwoPi * float(j) / float(len)));
                 twIm_.push_back(-std::sin(kTwoPi * float(j) / float(len)));
+                twImInv_.push_back(std::sin(kTwoPi * float(j) / float(len)));
             }
         }
         split_.resize(size_t(m_ + 1));
@@ -109,6 +112,12 @@ private:
             }
         }
         int stage = 0;
+#ifdef NODAL_X64
+        if (simd::avx2() && n >= 16) {
+            butterfliesAvx(re, im, inverse);  // lengths 8 and up
+            return;
+        }
+#endif
         const float sign = inverse ? -1.0f : 1.0f;
         for (int len = 8; len <= n; len <<= 1, ++stage) {
             const int half = len / 2;
@@ -130,8 +139,52 @@ private:
         }
     }
 
+    // Length 8 (4 butterflies of half 4), plain.
+    void butterflies8(float* __restrict re, float* __restrict im, bool inverse) {
+        const float* wr = twRe_.data();
+        const float* wi0 = (inverse ? twImInv_ : twIm_).data();
+        for (int i = 0; i < m_; i += 8)
+            for (int j = 0; j < 4; ++j) {
+                const float br = re[i + 4 + j], bi = im[i + 4 + j];
+                const float vr = br * wr[j] - bi * wi0[j], vi = br * wi0[j] + bi * wr[j];
+                const float ur = re[i + j], ui = im[i + j];
+                re[i + j] = ur + vr, im[i + j] = ui + vi;
+                re[i + 4 + j] = ur - vr, im[i + 4 + j] = ui - vi;
+            }
+    }
+#ifdef NODAL_X64
+    // Length 8, then 16 .. N/2 eight butterflies at a time.
+    NODAL_AVX2_FN void butterfliesAvx(float* __restrict re, float* __restrict im, bool inverse) {
+        butterflies8(re, im, inverse);
+        int stage = 1;
+        for (int len = 16; len <= m_; len <<= 1, ++stage) {
+            const int half = len / 2;
+            const float* wr = twRe_.data() + stageOffset_[size_t(stage)];
+            const float* wi0 = (inverse ? twImInv_ : twIm_).data() + stageOffset_[size_t(stage)];
+            for (int i = 0; i < m_; i += len) {
+                float* ar = re + i;
+                float* ai = im + i;
+                float* br = re + i + half;
+                float* bi = im + i + half;
+                for (int j = 0; j < half; j += 8) {
+                    const __m256 wR = _mm256_loadu_ps(wr + j), wI = _mm256_loadu_ps(wi0 + j);
+                    const __m256 xR = _mm256_loadu_ps(br + j), xI = _mm256_loadu_ps(bi + j);
+                    const __m256 vr = _mm256_fmsub_ps(xR, wR, _mm256_mul_ps(xI, wI));
+                    const __m256 vi = _mm256_fmadd_ps(xR, wI, _mm256_mul_ps(xI, wR));
+                    const __m256 uR = _mm256_loadu_ps(ar + j), uI = _mm256_loadu_ps(ai + j);
+                    _mm256_storeu_ps(ar + j, _mm256_add_ps(uR, vr));
+                    _mm256_storeu_ps(ai + j, _mm256_add_ps(uI, vi));
+                    _mm256_storeu_ps(br + j, _mm256_sub_ps(uR, vr));
+                    _mm256_storeu_ps(bi + j, _mm256_sub_ps(uI, vi));
+                }
+            }
+        }
+
+    }
+#endif
+
     int n_ = 0, m_ = 0, bits_ = 0;
-    std::vector<float> twRe_, twIm_, re_, im_;
+    std::vector<float> twRe_, twIm_, twImInv_, re_, im_;
     std::vector<int> stageOffset_, reverse_;
     std::vector<Complex> split_;
 };

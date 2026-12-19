@@ -22,7 +22,10 @@ columns; the right one has tabs: SYNTH / NOTES / FX / MOD.
 
 ## How it works
 
-Every 5.3 ms (one *hop*) the input is analysed and drives up to eight wavetable voices.
+Every 5.3 ms (one *hop*; 1.3 to 10.7 ms with QUALITY) the input is analysed and drives up to
+eight wavetable voices. The heaviest loops (the POLY network's convolutions, gathers and
+recurrent cells, the FFTs) run in AVX2 / FMA where the processor has it (checked at load, the
+plain code otherwise): POLY's tracking 10.0 → 5.6 % of a core, the same output to the bit.
 
 | Stage | What it does | Measured |
 |---|---|---|
@@ -31,7 +34,9 @@ Every 5.3 ms (one *hop*) the input is analysed and drives up to eight wavetable 
 | **Level** | Sample-by-sample envelope follower (1 ms attack, RELEASE), turned into an RMS by the input's own crest factor | wet within 0.9 dB of the input, -30 to -6 dBFS, 1 to 8 voices |
 | **Voices** | Each voice rebuilds its single cycle once per hop from the table's harmonic spectra: only harmonics under 0.45 × the sample rate (band-limited by construction), shaped by the input's formants (FORMANT), normalised to RMS 1, crossfaded over the hop | off-harmonic energy ≤ -49 dB from C4 to G7 (saw, sync ×8, 3-step digital) |
 | **Filter** | One stereo filter on the synth, nine models, zero-delay feedback (stable up to Nyquist), saturating where the circuit does: LADDER (Moog, 24 dB), DIODE (TB-303), MS-20 (Korg 35, screaming resonance), SEM (Oberheim, 12 dB state-variable), OTA (CEM 3320 / Prophet-5), DIGITAL (clean), FORMANT (three band-passes on a vowel, A → U along the cutoff), COMB (+ / −), PHASER (four all-passes). LP / BP / HP / NOTCH where the model has them. KEY: the cutoff follows the synth's note; ENV: the playing's level opens or closes it (up to 5 octaves) | every model and mode stays finite and under +6 dB on white noise at full resonance and drive with the cutoff swept 20 Hz → 20 kHz (a soft limit at the output); LP at 1 kHz: −37 dB at 8 kHz for the 12 dB models, −72 to −74 dB for the 24 dB ones; 0.04 – 0.37 % of a core per channel |
-| **Breath** | What is not periodic (breath, bow, consonants) is resynthesised as noise, louder when the input is less periodic. Four colours: FLUTE (jet noise in narrow bands on the synth's own harmonics, over a soft hiss), AIR (bright hiss), WHISPER (the input's vowels), INPUT (the input's own spectrum, the darkest). It comes after the FILTER, lowered by as much as the filter lowers the synth: a dark filter no longer swallows AIR and WHISPER (POLY Brouillard, breath 100 %: AIR -52 -> -12 dB under the synth) | A touch, not a layer: squared curve, at most 10 dB under the synth (FLUTE), -30 dB around 30 %; off by default, in 14 presets at -32 to -17 dB. Spectral centroid on an A4 voice: FLUTE 1.9 kHz (36 % on the harmonics, 8 % for plain noise), AIR 3.7 kHz, WHISPER 1.3 kHz, INPUT 0.7 kHz |
+| **Color** | The noise (BREATH, after the FILTER, lowered by as much as the filter lowers the synth), fifteen kinds. FLUTE: a real flute's breath, made sample by sample: the jet's noise (250 Hz – 4 kHz) pulsing with each period of the synth's note, ringing in the bore (a comb on the note), slow turbulence, a chiff at each attack. AIR, WHISPER: spectral hiss, the input's vowels. Analog: WHITE, PINK (Kellet's filter), BROWN, TAPE (hiss lifted at 5 kHz, its level breathing), VINYL (surface, rumble, crackles in a power law, pops), HUM (50 Hz and its odd harmonics), RADIO (400 Hz – 3 kHz static, fading, bursts, a whistle), DUST (sparse ticks). The input's own: INPUT (what is not its note: a comb on its own period, both sides of the sample in ALIGNED, takes the note out and leaves breath, bow, consonants), INPUT ATTACKS (the input itself, its attacks only), INPUT AIR (its noise above 3 kHz), INPUT RESO (its noise ringing on the synth's note). TILT (±12 dB about 1.5 kHz), FOLLOW (the playing's level, or a steady bed while the input plays), STEREO (one point to two independent channels) | A touch, not a layer: squared curve, about 10 dB under the synth at 100 %, -30 dB around 30 %; off by default. Centroid on an A4 voice: FLUTE 3.0 kHz (29 % on the harmonics), AIR 3.7, WHISPER 1.3, PINK 2.2, TAPE 7.7, VINYL 0.9, RADIO 2.7 kHz. The 15 presets with breath at -35 to -17 dB, as before. 0.45 % of a core |
+| **Morph** | MONO: the input's own harmonics (up to 128, measured at each analysis on the spectrum's peaks) replace the table's, harmonic by harmonic in dB, both brought to the same power first (no dip half-way, as an audio crossfade would make); the oscillator's phases are kept (no phase is interpolated: Laroche & Dolson). The input's noise (the residual above) comes in with them, through the unpitched parts too: at 100 % the input's own timbre, breath and consonants on the synth's pitch (SMS: Serra; spectral morphing: Slaney et al. 1996, Caetano & Rodet 2013). SMOOTH, WIPE UP (the low harmonics first), WIPE DOWN | Third-octave spectrum against the input, table SHARDS: trumpet 8.3 dB per band at 0 %, 3.5 at 50 %, 1.3 at 100 %; shofar 4.2 → 1.9 → 0.1. Level steady along the way (-13.4 dB RMS at 0, 25, 50, 75 and 100 %). No measurable cost |
+| **Quality** | The analysis rate: ECO 10.7 ms, STANDARD 5.3 ms, HIGH 2.7 ms (and every voiced pitch refined on its first eight harmonics), ULTRA 1.3 ms; the timings in milliseconds stay the same in every mode | A vibrato of 7 Hz ±0.8 st followed within 0.12 / 0.052 / 0.031 / 0.024 st, 53 / 43 / 27 / 25 ms behind; preset 0 on a voice 1.5 / 2.2 / 3.5 / 6.1 % of a core |
 
 **POLY (0.4).** The notes come from a small neural network: the S model of
 [JIT-MPE](https://github.com/Frieve-A/jit-mpe) (Yoshiyuki Kobayashi, MIT license: code and
@@ -181,12 +186,15 @@ playing's dynamics and brightness.
 | **FILTER** | TYPE (OFF and the nine models), LP / BP / HP / NOTCH, CUTOFF (20 Hz – 20 kHz), RESONANCE, DRIVE, KEY TRACK, ENVELOPE, and its response drawn live (the cutoff where KEY and ENV have moved it) |
 | **DETECT** (POLY) | GATE (the quietest note that can start), SENSITIVITY (how readily the network counts a key as played; 50 % as calibrated) |
 | **DYNAMICS** (MONO) | RELEASE (time to fall 30 dB, 50 ms – 4 s), GATE, VOICED ONLY (mutes the synth on unpitched sounds), SENSITIVITY (pitch detection threshold), STEADY (0 – 120 ms: round trips shorter than this are ignored) |
-| **COLOR** | BREATH and its mode (FLUTE / AIR / WHISPER / INPUT), SUB (sine an octave down), TONE (low-pass), DRIVE |
-| **OUTPUT** | ALIGNED / LIVE, OUTPUT, MIX |
+| **COLOR** | NOISE (fifteen kinds, above), BREATH, TILT, FOLLOW, STEREO, SUB (sine an octave down), TONE (low-pass), DRIVE |
+| **MORPH** (TABLE card, MONO) | MORPH (from the table to the input's own harmonics), SMOOTH / WIPE UP / WIPE DOWN |
+| **OUTPUT** | ALIGNED / LIVE, FREEZE, QUALITY (ECO / STD / HIGH / ULTRA: the analysis rate, and the CPU), OUTPUT, MIX |
 
-88 presets: BASE, VOIX, SOUFFLE, CORDES, GUITARE, LEAD, PAD, TEXTURE, FX, since 0.3 NOTES,
+Presets: BASE, VOIX, SOUFFLE, CORDES, GUITARE, LEAD, PAD, TEXTURE, FX, since 0.3 NOTES,
 HARMONIE, ESPACE, and since 0.4 sixteen POLY presets (sine piano, music box, cotton pad,
-super saw, dark pad, deep bass, far bells…), level-matched on a real piano (−22 dB RMS).
+super saw, dark pad, deep bass, far bells…), level-matched on a real piano (−22 dB RMS), then
+four MORPH presets and eight MATIÈRE ones (a natural flute, tape, vinyl, a far radio, a humming
+amp, the input's own attacks, its breath singing the note, dust): 100 in all.
 The sixty of 0.2 sound as before (the new controls are neutral in them).
 
 Gestures (those of STASIS, and more):

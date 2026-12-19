@@ -73,7 +73,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout createLayout() {
                 for (const auto& c : s.choices) choices.add(c);
                 // ALIGNED / LIVE and MONO / POLY change the latency, and every change restarts the plugin in
                 // the host: not automatable (measured: automated, it stalled the audio for ms).
-                const auto attributes = juce::AudioParameterChoiceAttributes().withAutomatable(s.id != "latency" && s.id != "mode");
+                const auto attributes = juce::AudioParameterChoiceAttributes().withAutomatable(s.id != "latency" && s.id != "mode" && s.id != "quality");
                 group->addChild(std::make_unique<juce::AudioParameterChoice>(id, juce::String(s.name), choices, int(s.defaultValue), attributes));
                 break;
             }
@@ -138,8 +138,9 @@ bool NodalProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const {
 
 void NodalProcessor::prepareToPlay(double sampleRate, int) {
     for (size_t i = 0; i < raw_.size(); ++i) values_[i] = raw_[i]->load(std::memory_order_relaxed);
-    engine.prepare(float(sampleRate));
-    engine.setSettings(nodal::params::toSettings(values_.data()));
+    const auto settings = nodal::params::toSettings(values_.data());
+    engine.prepare(float(sampleRate), settings.quality);
+    engine.setSettings(settings);
     engine.reset();
     const int latency = engine.latencySamples();
     reportedLatency_ = latency;
@@ -162,6 +163,7 @@ void NodalProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
     for (size_t i = 0; i < raw_.size(); ++i) values_[i] = raw_[i]->load(std::memory_order_relaxed);
     engine.setSettings(nodal::params::toSettings(values_.data()));
     if (engine.latencySamples() != reportedLatency_.load(std::memory_order_relaxed)) triggerAsyncUpdate();
+    if (engine.qualityPending()) triggerAsyncUpdate();  // QUALITY: prepared again there
     engine.process(buffer.getWritePointer(0), buffer.getWritePointer(1), numSamples);
 
     const double elapsed = juce::Time::highResolutionTicksToSeconds(juce::Time::getHighResolutionTicks() - start);
@@ -170,6 +172,13 @@ void NodalProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
 }
 
 void NodalProcessor::handleAsyncUpdate() {
+    // QUALITY changes the hop: the engine is prepared again (it allocates), audio held meanwhile.
+    const int quality = int(std::lround(apvts.getRawParameterValue("quality")->load()));
+    if (quality != engine.quality() && getSampleRate() > 0.0) {
+        suspendProcessing(true);
+        engine.prepare(float(getSampleRate()), quality);
+        suspendProcessing(false);
+    }
     const bool aligned = int(std::lround(apvts.getRawParameterValue("latency")->load())) == 0;
     const bool poly = int(std::lround(apvts.getRawParameterValue("mode")->load())) == 1;
     const int latency = engine.latencySamples(aligned, poly);
