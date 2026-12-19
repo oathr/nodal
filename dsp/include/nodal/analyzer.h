@@ -81,6 +81,34 @@ public:
 
     int windowSize() const { return size_; }
     int hop() const { return hop_; }
+
+    // MORPH: the harmonics of f0 in the last frame's spectrum: each harmonic's peak (the largest
+    // bin within a bin of h x f0), in dB, the sum of their powers at 0 dB, -120 where there is
+    // none; mixed a third with 'previous' (in dB) when given. POLY reads each key's own this way
+    // (where two keys share a harmonic, both see it). False: nothing measured.
+    bool harmonicsAt(float f0, const float* previous, float* out) {
+        const int bins = size_ / 2;
+        const float binHz = sampleRate_ / float(size_);
+        double total = 0.0;
+        int count = 0;
+        if (f0 > 0.0f)
+            for (int h = 1; h <= kInputHarmonics; ++h) {
+                const float bin = float(h) * f0 / binHz;
+                if (bin > float(bins - 2) || float(h) * f0 > 0.45f * sampleRate_) break;
+                const int c = std::max(1, int(std::lround(bin)));
+                const float m = std::max({magnitude_[size_t(c - 1)], magnitude_[size_t(c)], magnitude_[size_t(c + 1)]});
+                harmPower_[size_t(h - 1)] = m * m;
+                total += double(m) * m;
+                count = h;
+            }
+        if (count == 0 || total <= 1.0e-20) return false;
+        const float norm = float(10.0 * std::log10(total));
+        for (int h = 0; h < kInputHarmonics; ++h) {
+            const float db = h < count ? std::max(-120.0f, 10.0f * std::log10(harmPower_[size_t(h)] + 1.0e-20f) - norm) : -120.0f;
+            out[size_t(h)] = previous != nullptr ? 0.67f * db + 0.33f * previous[size_t(h)] : db;
+        }
+        return true;
+    }
     // HIGH / ULTRA: every voiced pitch refined on its harmonics' spectral peaks (below).
     void setHarmonicRefine(bool on) { harmonicRefine_ = on; }
     int size() const { return size_; }
@@ -257,28 +285,10 @@ private:
                 if (std::abs(refined / out.f0 - 1.0f) < 0.03f) out.f0 = lastF0_ = refined;
             }
         }
-        // MORPH: each harmonic's peak (the largest bin within a bin of h x f0), in dB; the sum
-        // of their powers set to 0 dB; a third of the last voiced frame mixed in (in dB) so a
-        // single frame's noise does not flicker the timbre.
+        // MORPH: the harmonics at the voiced pitch (see harmonicsAt); a third of the last voiced
+        // frame mixed in (in dB) so a single frame's noise does not flicker the timbre.
         if (voiced) {
-            double total = 0.0;
-            int count = 0;
-            for (int h = 1; h <= kInputHarmonics; ++h) {
-                const float bin = float(h) * out.f0 / binHz;
-                if (bin > float(bins - 2) || float(h) * out.f0 > 0.45f * sampleRate_) break;
-                const int c = int(std::lround(bin));
-                const float m = std::max({magnitude_[size_t(c - 1)], magnitude_[size_t(c)], magnitude_[size_t(c + 1)]});
-                harmPower_[size_t(h - 1)] = m * m;
-                total += double(m) * m;
-                count = h;
-            }
-            const float norm = total > 1.0e-20 ? float(10.0 * std::log10(total)) : 0.0f;
-            const bool blend = previous.hasHarm;
-            for (int h = 0; h < kInputHarmonics; ++h) {
-                const float db = h < count ? std::max(-120.0f, 10.0f * std::log10(harmPower_[size_t(h)] + 1.0e-20f) - norm) : -120.0f;
-                out.harm[size_t(h)] = blend ? 0.67f * db + 0.33f * previous.harm[size_t(h)] : db;
-            }
-            out.hasHarm = count > 0 && total > 1.0e-20;
+            out.hasHarm = harmonicsAt(out.f0, previous.hasHarm ? previous.harm.data() : nullptr, out.harm.data());
         } else {
             out.harm = previous.harm;
             out.hasHarm = previous.hasHarm;

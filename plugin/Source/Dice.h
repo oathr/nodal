@@ -9,6 +9,7 @@
 #include "Params.h"
 
 #include <cmath>
+#include <iterator>
 #include <random>
 #include <string>
 #include <vector>
@@ -83,8 +84,13 @@ inline std::vector<float> roll(const std::vector<float>& current, std::mt19937& 
     set("filter_env", tBipolar(u(-0.5f, 0.5f)));
     // COLOR
     set("sub", chance(0.7f) ? 0.0f : u(0.4f, 0.8f));
-    set("breath", chance(0.75f) ? 0.0f : u(0.15f, 0.45f));
-    set("breath_mode", pick(int(kBreathModes.size())));
+    set("breath", chance(0.7f) ? 0.0f : u(0.45f, 0.8f));  // -22 .. -8 dB under the top
+    // The noises that sound best drawn most often (PINK, TAPE, DUST four times; FLUTE, AIR, WHISPER once).
+    static constexpr int kNoises[] = {5, 5, 5, 5, 7, 7, 7, 7, 11, 11, 11, 11, 4, 4, 6, 8, 8, 10, 3, 13, 14, 12, 0, 1, 2, 9};
+    set("breath_mode", float(kNoises[int(pick(int(std::size(kNoises))))]));
+    set("breath_follow", chance(0.6f) ? 1.0f : u(0.0f, 0.8f));
+    set("breath_tone", u(0.3f, 0.6f));
+    set("breath_smooth", chance(0.5f) ? 0.0f : u(0.2f, 0.8f));
     set("tone", chance(0.6f) ? 1.0f : u(0.5f, 0.95f));
     set("drive", chance(0.6f) ? 0.0f : u(0.0f, 0.5f));
     // NOTES envelope

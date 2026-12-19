@@ -92,6 +92,7 @@ inline float tTone(float hz) { return std::log(hz / 200.0f) / std::log(100.0f); 
 inline float tBipolar(float v) { return 0.5f + 0.5f * v; }  // -1..1
 
 inline const std::vector<std::string> kPitchModes = {"Track", "Fixed"};
+inline const std::vector<std::string> kPitchStyles = {"Live", "Pure"};  // TRACK: as played, or each note pure
 inline const std::vector<std::string> kScales = [] {
     std::vector<std::string> list;
     for (int s = 0; s < kScaleCount; ++s) list.push_back(scaleName(s));
@@ -197,6 +198,8 @@ inline const std::vector<Spec>& all() {
         {"breath_tone", "Breath Tone", Kind::Float, 0.5f, {}, [](float t) { return fmt("%+.0f %%", 200.0f * t - 100.0f); }},
         {"breath_follow", "Breath Follow", Kind::Float, 1.0f, {}, pct},
         {"breath_width", "Breath Width", Kind::Float, 1.0f, {}, pct},
+        {"pitch_style", "Pitch Style", Kind::Choice, 0.0f, kPitchStyles},
+        {"breath_smooth", "Breath Smooth", Kind::Float, 0.0f, {}, [](float t) { return t <= 0.0f ? std::string("off") : msText(0.4f * t * t); }},
         {"morph", "Morph", Kind::Float, 0.0f, {}, [](float t) { return t <= 0.0f ? std::string("table") : fmt("%.0f %%", 100.0 * t); }},
         {"morph_mode", "Morph Mode", Kind::Choice, 0.0f, kMorphModes},
         {"sample_fade_out", "Sample Fade Out", Kind::Float, tSampleFade(0.01f), {}, [](float t) { return t <= 0.0f ? std::string("off") : msText(sampleFadeS(t)); }},
@@ -250,7 +253,7 @@ inline const std::vector<Spec>& all() {
         // COLOR
         {"sub", "Sub", Kind::Float, 0.0f, {}, [](float t) { return t <= 0.0f ? std::string("off") : fmt("%+.1f dB", -36.0 + 36.0 * t); }},
         {"breath", "Breath", Kind::Float, 0.0f, {}, pct},
-        {"breath_mode", "Breath Mode", Kind::Choice, 0.0f, kBreathModes},
+        {"breath_mode", "Breath Mode", Kind::Choice, 5.0f, kBreathModes},  // PINK by default
         {"tone", "Tone", Kind::Float, 1.0f, {}, [](float t) { return t >= 1.0f ? std::string("open") : hzText(toneHz(t)); }},
         {"drive", "Drive", Kind::Float, 0.0f, {}, pct},
     };
@@ -280,7 +283,7 @@ inline Settings toSettings(const float* v) {
                                       "reverb_decay", "reverb_damp", "reverb_pre", "mode", "poly_sense",
                                       "mod1_sync", "mod1_div", "mod2_sync", "mod2_div", "source", "sample_start", "sample_scan",
                                       "sample_loop", "bend", "sample_end", "loop_start", "loop_end", "loop_xfade",
-                                      "sample_fade_in", "quality", "breath_tone", "breath_follow", "breath_width", "morph",
+                                      "sample_fade_in", "quality", "breath_tone", "breath_follow", "breath_width", "pitch_style", "breath_smooth", "morph",
                                       "morph_mode", "sample_fade_out"};
     enum { Mix, Output, Latency, PitchMode, Transpose, Fine, Glide, Quantize, Key, FixedNote, Table, Position, Track, Formant, FormantShift,
            Voices, Detune, Spread, Width, Freeze, Release, Gate, Voiced, Sensitivity, Sub, Breath, Tone, Drive, BreathMode, RangeLow, RangeHigh,
@@ -288,7 +291,7 @@ inline Settings toSettings(const float* v) {
            Articulation, Legato, Attack, Decay, Sustain, NoteRelease, Dynamics, Harm1, Harm2 = Harm1 + 4, Harm3 = Harm2 + 4,
            Mod1 = Harm3 + 4, Mod2 = Mod1 + 4, DelayMix = Mod2 + 4, DelayTime, DelaySync, DelayDiv, DelayFeedback, DelayTone,
            DelayPingPong, ReverbMix, ReverbSize, ReverbDecay, ReverbDamp, ReverbPre, Mode, PolySense, Mod1Sync, Mod1Div, Mod2Sync, Mod2Div, Source, SampleStart, SampleScan,
-           SampleLoop, Bend, SampleEnd, LoopStart, LoopEnd, LoopXfade, SampleFadeIn, Quality, BreathTone, BreathFollow, BreathWidth, Morph, MorphMode, SampleFadeOut, Count };
+           SampleLoop, Bend, SampleEnd, LoopStart, LoopEnd, LoopXfade, SampleFadeIn, Quality, BreathTone, BreathFollow, BreathWidth, PitchStyle, BreathSmooth, Morph, MorphMode, SampleFadeOut, Count };
     static_assert(Count == sizeof(ids) / sizeof(ids[0]));
     static const auto at = [] {
         std::vector<int> map;
@@ -396,6 +399,8 @@ inline Settings toSettings(const float* v) {
     s.breathFollow = f(BreathFollow);
     s.breathWidth = f(BreathWidth);
     s.morph = f(Morph);
+    s.pure = c(PitchStyle) == 1;
+    s.breathSmoothS = 0.4f * f(BreathSmooth) * f(BreathSmooth);
     s.morphMode = c(MorphMode);
     return s;
 }

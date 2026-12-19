@@ -355,6 +355,23 @@ void NodalEditor::sendTable() {
             juce::Array<juce::var> ov;
             for (const float v : sm->overview) ov.add(std::round(v * 1000.0f) / 1000.0f);
             d->setProperty("overview", ov);
+            if (sm->spectral != nullptr) {
+                // SPECTRAL's Fourier view: every frame's first 64 harmonics, in dB under the loudest (0..60).
+                const auto& sp = *sm->spectral;
+                constexpr int kShownHarmonics = 64;
+                float top = 1.0e-12f;
+                for (int f = 0; f < sp.frames; ++f)
+                    for (int k = 0; k < kShownHarmonics; ++k) top = std::max(top, std::abs(sp.harm[size_t(f) * nodal::kHarmonics + size_t(k)]));
+                juce::Array<juce::var> spectrum;
+                spectrum.ensureStorageAllocated(sp.frames * kShownHarmonics);
+                for (int f = 0; f < sp.frames; ++f)
+                    for (int k = 0; k < kShownHarmonics; ++k) {
+                        const float a = std::abs(sp.harm[size_t(f) * nodal::kHarmonics + size_t(k)]) / top;
+                        spectrum.add(int(std::clamp(60.0f + 20.0f * std::log10(a + 1.0e-9f), 0.0f, 60.0f)));
+                    }
+                d->setProperty("harmonics", kShownHarmonics);
+                d->setProperty("spectrum", spectrum);
+            }
             info->setProperty("sample", juce::var(d));
         }
     } else {

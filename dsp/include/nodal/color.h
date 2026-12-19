@@ -54,7 +54,7 @@ public:
         for (size_t i = 0; i < hz_.size(); ++i) hz_[i] = 1.0f - std::exp(-kTwoPi * std::min(kHz[i], 0.45f * sampleRate) / sampleRate);
         for (size_t i = 0; i < tc_.size(); ++i) tc_[i] = std::exp(-1.0f / (kSeconds[i] * sampleRate));
         toneG_ = 1.0f - std::exp(-kTwoPi * 1500.0f / sampleRate);
-        riseG_ = 1.0f - std::exp(-1.0f / (0.001f * sampleRate));
+        riseFor_ = -1.0f;
         // HUM's cycle: 50 Hz and 7 harmonics (the odd ones louder: a transformer's buzz).
         static constexpr float kH[8] = {1.0f, 0.35f, 0.55f, 0.2f, 0.32f, 0.12f, 0.2f, 0.08f};
         for (int i = 0; i <= kHumSize; ++i) {
@@ -96,6 +96,7 @@ public:
         float inputL = 0.0f, inputR = 0.0f;        // INPUT ATTACKS: the input itself
         float tone = 0.0f;       // -1 .. 1
         float width = 1.0f;      // 0 .. 1
+        float smoothS = 0.0f;    // SMOOTH (s): INPUT ATTACKS opens over 1 ms + a tenth of it
     };
 
     // One stereo sample of the noise.
@@ -342,6 +343,7 @@ private:
         const float open = std::clamp((ratio - 2.5f) / 5.5f, 0.0f, 1.0f);
         attackGate_ = std::max(open, attackGate_ * tc_[9]);
         // It opens over a millisecond: a gate that jumps open mid-wave clicks.
+        if (in.smoothS != riseFor_) riseFor_ = in.smoothS, riseG_ = 1.0f - std::exp(-1.0f / ((0.001f + 0.1f * in.smoothS) * sr_));
         attackNow_ += (attackGate_ > attackNow_ ? riseG_ : 1.0f) * (attackGate_ - attackNow_);
         a = in.inputL * attackNow_ * 0.7f;
         b = in.inputR * attackNow_ * 0.7f;
@@ -366,7 +368,7 @@ private:
     int wobbleCount_ = 0;
     double humPhase_ = 0.0, whistlePhase_ = 0.0;
     float fade_ = 1.0f, fadeTarget_ = 1.0f, whistleHz_ = 2500.0f;
-    float attackFast_ = 0.0f, attackSlow_ = 0.0f, attackGate_ = 0.0f, attackNow_ = 0.0f, riseG_ = 0.02f;
+    float attackFast_ = 0.0f, attackSlow_ = 0.0f, attackGate_ = 0.0f, attackNow_ = 0.0f, riseG_ = 0.02f, riseFor_ = -1.0f;
     float toneLow_[2] = {0.0f, 0.0f};
     float toneG_ = 0.18f, widthNow_ = -1.0f, widthC_ = 1.0f, widthS_ = 0.0f;
     static constexpr int kHumSize = 2048;

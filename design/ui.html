@@ -178,6 +178,12 @@ header > .presetbar { flex-shrink: 1; min-width: 0; }
 .menu .item.on { background: var(--ink); color: var(--dark); }
 .menu .group { padding: 6px 9px 3px; font-size: 9px; letter-spacing: 1.4px; color: var(--lilac); background: #151513; border-top: 1px solid var(--rule); position: sticky; top: 0; }
 .menu .item small { color: var(--ink3); margin-left: 8px; }
+.menu.cols { display: flex; overflow: visible; max-height: none; }
+.menu.cols .mcol { flex: 1; max-height: 470px; overflow-y: auto; min-width: 0; }
+.menu.cols .mcol + .mcol { border-left: 1px solid var(--edge); }
+.menu .chead { padding: 7px 9px 5px; font-size: 10px; letter-spacing: 2px; color: var(--dark); background: var(--peach); position: sticky; top: 0; z-index: 2; }
+.menu.cols .group { top: 24px; }
+.menu.cols .mcol + .mcol .chead { background: var(--sky); }
 .menu::-webkit-scrollbar { width: 8px; } .menu::-webkit-scrollbar-thumb { background: var(--ink3); }
 
 .toggle { height: 30px; border: 1px solid var(--edge); display: flex; align-items: center; justify-content: center; gap: 10px; cursor: pointer;
@@ -203,6 +209,7 @@ canvas { display: block; }
 
 /* PLATE ------------------------------------------------------------------------------- */
 .plate { width: 480px; height: 440px; border: 1px solid var(--edge); position: relative; background: #090909; overflow: hidden; }
+.col:has(#tableCard:not([data-src="0"])) .plate { height: 350px; }  /* SPECTRAL / SAMPLE: room for the drawing */
 .plate canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 .plate .tag { position: absolute; background: var(--ink); color: var(--dark); font-size: 9px; letter-spacing: 1.2px; padding: 3px 6px; z-index: 2; }
 .plate .tag.r { right: 0; }
@@ -264,7 +271,14 @@ canvas { display: block; }
 #tableCard:not([data-src="2"]) .smp-only { display: none !important; }
 #tableCard:not([data-src="1"]) .spec-only { display: none !important; }
 #tableCard:not([data-src="0"]) .tgrid { grid-template-columns: 1fr 1fr 1fr; gap: 6px 12px; }
+#tableCard[data-loop="1"] .noloop, #tableCard:not([data-loop="1"]) .loop-only { display: none !important; }
+.tgrid .ctl .val { white-space: nowrap; }
 .wtbox { border: 1px solid var(--edge); min-height: 52px; background: var(--well); position: relative; }
+#tableCard[data-src="0"] .smp2-only { display: none !important; }
+.zbar { position: absolute; left: 6px; top: 3px; display: flex; gap: 3px; align-items: center; font-size: 9px; letter-spacing: 1px; }
+.zbar b { min-width: 16px; height: 14px; line-height: 14px; text-align: center; padding: 0 3px; border: 1px solid var(--edge); color: var(--ink2); cursor: pointer; font-weight: 400; background: var(--well); }
+.zbar b:hover { color: var(--dark); background: var(--butter); }
+.zbar span { color: var(--ink3); margin-left: 3px; }
 .err { color: #FF9DB5; font-size: 9.5px; position: absolute; left: 8px; right: 8px; bottom: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: rgba(10,10,9,.85); padding: 1px 4px; pointer-events: none; }
 .err:empty { display: none; }
 
@@ -347,7 +361,7 @@ canvas { display: block; }
     <div class="card" style="--tint:var(--peach);--accent:var(--peach)">
       <h2><span class="no">02</span>PITCH<span class="code" id="pitchCode">TRACK // SNAP</span></h2>
       <div class="body">
-        <div class="seg mono-only" data-choice="pitch_mode"></div>
+        <div class="frow mono-only"><div class="seg" data-choice="pitch_mode" style="flex:1.4"></div><div class="seg" data-choice="pitch_style" style="flex:1"></div></div>
         <div class="grid2">
           <div class="ctl bipolar" data-id="transpose"></div>
           <div class="ctl bipolar" data-id="fine"></div>
@@ -416,22 +430,22 @@ canvas { display: block; }
           <button class="tbtn" id="tableFile">FILE</button>
           <button class="tbtn" id="tableFolder">FOLDER</button>
         </div>
-        <div class="wtbox growbox"><canvas id="wtCanvas"></canvas><div class="err" id="tableErr"></div></div>
+        <div class="wtbox growbox"><canvas id="wtCanvas"></canvas><div class="err" id="tableErr"></div><div class="zbar smp2-only" id="zoomBar"><b data-z="-1" title="Zoom out">&minus;</b><b data-z="1" title="Zoom in">+</b><b data-z="0" title="The whole file">FIT</b><span id="zoomTxt">×1</span></div></div>
         <div class="grid2 tgrid">
           <div class="ctl table-only" data-id="position"></div>
           <div class="ctl bipolar table-only" data-id="track"></div>
           <div class="ctl sample-only" data-id="sample_start"></div>
-          <div class="ctl sample-only" data-id="sample_end"></div>
+          <div class="ctl sample-only noloop" data-id="sample_end"></div>
           <div class="ctl spec-only" data-id="sample_scan"></div>
-          <div class="ctl smp-only" data-id="loop_xfade"></div>
-          <div class="ctl sample-only" data-id="loop_start"></div>
-          <div class="ctl sample-only" data-id="loop_end"></div>
+          <div class="ctl smp-only loop-only" data-id="loop_xfade"></div>
+          <div class="ctl sample-only loop-only" data-id="loop_start"></div>
+          <div class="ctl sample-only loop-only" data-id="loop_end"></div>
           <div class="ctl smp-only" data-id="sample_fade_in"></div>
-          <div class="ctl smp-only" data-id="sample_fade_out"></div>
-          <div class="ctl nosample" data-id="formant"></div>
-          <div class="ctl bipolar nosample" data-id="formant_shift"></div>
-          <div class="ctl nosample mono-only" data-id="morph"></div>
-          <div class="seg nosample mono-only" data-choice="morph_mode"></div>
+          <div class="ctl smp-only noloop" data-id="sample_fade_out"></div>
+          <div class="ctl table-only" data-id="formant"></div>
+          <div class="ctl bipolar table-only" data-id="formant_shift"></div>
+          <div class="ctl" data-id="morph"></div>
+          <div class="seg" data-choice="morph_mode"></div>
         </div>
       </div>
     </div>
@@ -476,9 +490,10 @@ canvas { display: block; }
           <div class="ctl" data-id="breath"></div>
           <div class="ctl bipolar" data-id="breath_tone"></div>
           <div class="ctl" data-id="breath_follow"></div>
-          <div class="ctl" data-id="breath_width"></div>
+          <div class="ctl" data-id="breath_smooth"></div>
         </div>
-        <div class="grid3">
+        <div class="grid4">
+          <div class="ctl" data-id="breath_width"></div>
           <div class="ctl" data-id="sub"></div>
           <div class="ctl" data-id="tone"></div>
           <div class="ctl" data-id="drive"></div>
@@ -634,7 +649,7 @@ const SPECS = {
   position: S('slider', .25, pct, { label: 'POSITION' }),
   track: S('slider', .5, bip, { label: 'TRACK' }),
   formant: S('slider', .5, pct, { label: 'FORMANT' }),
-  formant_shift: S('slider', .5, t => sgn(-12 + 24 * t) + ' st', { label: 'FORMANT SHIFT' }),
+  formant_shift: S('slider', .5, t => sgn(-12 + 24 * t) + ' st', { label: 'F. SHIFT' }),
   source: S('choice', 0, null, { choices: ['Table', 'Spectral', 'Sample'] }),
   sample_start: S('slider', 0, t => samplePlace(t), { label: 'START', local: true }),
   sample_end: S('slider', 1, t => samplePlace(t), { label: 'END', local: true }),
@@ -664,15 +679,17 @@ const SPECS = {
   sensitivity: S('slider', 1 / 3, pct, { label: 'SENSITIVITY' }),
   steady: S('slider', 1 / 3, t => t <= 0 ? 'off' : Math.round(120 * t) + ' ms', { label: 'STEADY' }),
   sub: S('slider', 0, t => t <= 0 ? 'off' : sgn(-36 + 36 * t) + ' dB', { label: 'SUB' }),
-  breath: S('slider', 0, pct, { label: 'BREATH' }),
+  breath: S('slider', 0, t => t <= 0 ? 'off' : sgn(-40 * (1 - t), 0) + ' dB', { label: 'BREATH' }),
+  pitch_style: S('choice', 0, null, { choices: ['Live', 'Pure'] }),
+  breath_smooth: S('slider', 0, t => t <= 0 ? 'off' : ms(.4 * t * t), { label: 'SMOOTH' }),
   tone: S('slider', 1, t => t >= 1 ? 'open' : hz(200 * Math.pow(100, t)), { label: 'TONE' }),
   drive: S('slider', 0, pct, { label: 'DRIVE' }),
-  breath_mode: S('choice', 0, null, { label: 'NOISE', choices: ['Flute', 'Air', 'Whisper', 'Input', 'White', 'Pink', 'Brown', 'Tape', 'Vinyl', 'Hum', 'Radio', 'Dust', 'Input Attacks', 'Input Air', 'Input Reso'] }),
+  breath_mode: S('choice', 5, null, { label: 'NOISE', choices: ['Flute', 'Air', 'Whisper', 'Input', 'White', 'Pink', 'Brown', 'Tape', 'Vinyl', 'Hum', 'Radio', 'Dust', 'Input Attacks', 'Input Air', 'Input Reso'] }),
   breath_tone: S('slider', .5, t => sgn(Math.round(200 * t - 100), 0) + ' %', { label: 'TILT' }),
   breath_follow: S('slider', 1, pct, { label: 'FOLLOW' }),
   breath_width: S('slider', 1, pct, { label: 'STEREO' }),
   morph: S('slider', 0, t => t <= 0 ? 'table' : pct(t), { label: 'MORPH' }),
-  morph_mode: S('choice', 0, null, { choices: ['Smooth', 'Wipe Up', 'Wipe Down'] }),
+  morph_mode: S('choice', 0, null, { choices: ['Smooth', 'Lows', 'Highs'] }),
   quality: S('choice', 1, null, { choices: ['Eco', 'Std', 'High', 'Ultra'] }),
   // 0.3
   input_gain: S('slider', 1 / 3, t => sgn(-12 + 36 * t) + ' dB', { label: 'INPUT GAIN' }),
@@ -731,7 +748,7 @@ const HELP = {
   track: 'The input\'s brightness moves the position: + playing brighter goes forward, - backward.',
   formant: 'Imprints the input\'s formants (its vowels, its body) on the table.',
   formant_shift: 'Moves those formants up or down: bigger or smaller body, independent of the pitch.',
-  source: 'TABLE: the wavetable. SPECTRAL: a sound file (FILE) turned into a wavetable along its time: its timbre at any pitch, perfectly steady. SAMPLE: the file itself, replayed at each note\'s pitch from its own note.',
+  source: 'TABLE: the wavetable. SPECTRAL: the file\'s harmonics (the Fourier view: time across, harmonics up), read from START at SCAN\'s speed and played on each note\'s pitch, perfectly steady; LOOP goes back and forth between A and B. SAMPLE: the file itself, replayed at each note\'s pitch from its own note.',
   sample_start: 'Where each note starts in the sample. Drag its line on the drawing (or the drawing up / down).',
   sample_end: 'Where the sample stops when LOOP is off (after its FADE OUT). Drag its line on the drawing.',
   loop_start: 'Where the loop starts (LOOP on). A new file sets it just after its loudest moment; drag A on the drawing.',
@@ -740,7 +757,7 @@ const HELP = {
   sample_fade_in: 'SAMPLE: each note fades in from START over this time (0: as the file starts).',
   sample_fade_out: 'SAMPLE: with LOOP off, the fade before END.',
   bend: 'MONO, as an MPE controller: each note keeps its centre and the playing\'s pitch only bends it. 100 %: every bend and vibrato; 0: the note dead steady. A slip of the tracking (an octave, a fifth, under 15 ms) is never followed.',
-  sample_scan: 'SPECTRAL: how fast a note travels through the sample\'s timbre. 100 %: its own speed; 0: frozen at START.',
+  sample_scan: 'SPECTRAL: how fast a note reads through the Fourier view. 100 %: the file\'s own speed; 0: one timbre, frozen at START.',
   sample_loop: 'SAMPLE: loops just after its loudest moment (crossfaded). SPECTRAL: the timbre goes back and forth there. Off: once through.',
   voices: 'Unison voices.',
   detune: 'Spread of the voices\' tuning.',
@@ -761,13 +778,15 @@ const HELP = {
   voiced: 'Mutes the synth on unpitched sounds (consonants, noise); BREATH still passes.',
   sensitivity: 'Pitch detection: higher finds more notes in noisy or breathy playing, lower is stricter.',
   steady: 'Ignores quick round trips: a leap away from where the line has been sits out until it lasts this long. Real leaps arrive this much later; small moves pass at once.',
-  breath: 'The amount of noise (COLOR): about -10 dB under the synth at 100 %, -30 dB at 30 %.',
+  breath: 'The amount of noise, in dB under its top (40 dB of travel, even all along): about -10 dB under the synth at 0 dB.',
+  pitch_style: 'LIVE: the playing as it is (vibrato, bends, a note that drifts). PURE: each note on its semitone, or on the scale\'s degree with QUANTIZE: no vibrato, no bend, no drift.',
+  breath_smooth: 'SMOOTH: the noise fades in and out (up to 400 ms) and its peaks (crackles, pops, bursts, the input\'s attacks) are rounded off.',
   breath_mode: 'FLUTE: a real flute\'s breath (pulsing jet, bore, chiff). AIR / WHISPER: shaped hiss. WHITE · PINK · BROWN · TAPE · VINYL · HUM · RADIO · DUST: analog noises. INPUT: the input\'s own noise (ATTACKS, AIR above 3 kHz, RESO on the synth\'s note).',
   breath_tone: 'TILT: the noise darker (left) or brighter (right).',
   breath_follow: 'FOLLOW: 100 %, the noise follows the playing; 0 %, a steady bed while the input plays (analog noise floor). The INPUT noises always follow the input.',
   breath_width: 'STEREO: the noise in one point (0 %) or two independent channels (100 %).',
-  morph: 'MORPH (MONO): from the table to the input\'s own harmonics, one by one in dB at equal loudness, and its noise with them. 100 %: the input\'s timbre on the synth\'s pitch.',
-  morph_mode: 'SMOOTH: every harmonic together. WIPE UP: the low harmonics first. WIPE DOWN: the high ones first.',
+  morph: 'MORPH: from the table to the input\'s own harmonics, one by one in dB at equal loudness (MONO: its noise with them). POLY: each note takes its own key\'s harmonics. SAMPLE: the file hands over to its spectral twin, which morphs. 100 %: the input\'s timbre on the synth\'s pitch.',
+  morph_mode: 'SMOOTH: every harmonic together. LOWS: the low harmonics first. HIGHS: the high ones first.',
   quality: 'The analysis rate: ECO 10.7 ms (about 0.7 x the CPU), STD 5.3 ms, HIGH 2.7 ms (1.6 x: follows vibrato twice as close, harmonics-refined pitch), ULTRA 1.3 ms (2.8 x). Measured on a voice, preset 0: 1.5 / 2.2 / 3.5 / 6.1 % of a core.',
   sub: 'A sine one octave below.',
   tone: 'Low-pass on the synth.',
@@ -1092,6 +1111,7 @@ document.addEventListener('keydown', e => {
   e.preventDefault(); e.stopPropagation();
 }, true);
 // A menu under an element: items [{label, sub, on, group, pick}].
+const isPolyPreset = p => /^POLY/.test(p.category);
 function showMenu(anchor, items, width) {
   closeMenu();
   const stage = document.getElementById('stage'), z = zoom;
@@ -1101,8 +1121,19 @@ function showMenu(anchor, items, width) {
   m.style.left = Math.min(1280 - (width || 160) - 8, (r.left - s.left) / z) + 'px';
   m.style.top = ((r.bottom - s.top) / z + 3) + 'px';
   if (width) m.style.width = width + 'px'; else m.style.minWidth = (r.width / z) + 'px';
-  let onEl = null;
+  let onEl = null, into = m;
   for (const it of items) {
+    if (it.column) {  // a menu in columns: each scrolls on its own
+      m.classList.add('cols');
+      into = document.createElement('div');
+      into.className = 'mcol';
+      const head = document.createElement('div');
+      head.className = 'chead';
+      head.textContent = it.column;
+      into.appendChild(head);
+      m.appendChild(into);
+      continue;
+    }
     const d = document.createElement('div');
     if (it.group) { d.className = 'group'; d.textContent = it.group; }
     else {
@@ -1111,7 +1142,7 @@ function showMenu(anchor, items, width) {
       d.addEventListener('click', () => { closeMenu(); it.pick(); });
       if (it.on) onEl = d;
     }
-    m.appendChild(d);
+    into.appendChild(d);
   }
   stage.appendChild(m);
   const bottom = (r.bottom - s.top) / z + 3 + m.offsetHeight;
@@ -1381,15 +1412,21 @@ const presets = {
     else sim.loadPreset(i);
     this.show(i);
   },
+  // Two columns: MONO (one line) and POLY (chords), each by category.
   menu() {
     const items = [];
-    let cat = null;
-    this.list.forEach((p, i) => {
-      if (p.category !== cat) items.push({ group: cat = p.category });
-      items.push({ label: p.name, on: i === this.current, pick: () => this.load(i) });
-    });
-    items.push({ group: '—' }, { label: 'Init (all defaults)', pick: () => { bridge.native('resetAll'); if (!bridge.juce) sim.reset(); this.show(-1); } });
-    showMenu(document.getElementById('presetName'), items, 420);
+    for (const poly of [false, true]) {
+      items.push({ column: poly ? 'POLY · CHORDS' : 'MONO · ONE LINE' });
+      let cat = null;
+      this.list.forEach((p, i) => {
+        if (isPolyPreset(p) !== poly) return;
+        const c = poly ? p.category.replace(/^POLY\s*/, '') || 'POLY' : p.category;
+        if (c !== cat) items.push({ group: cat = c });
+        items.push({ label: p.name, on: i === this.current, pick: () => this.load(i) });
+      });
+      if (!poly) items.push({ group: '—' }, { label: 'Init (all defaults)', pick: () => { bridge.native('resetAll'); if (!bridge.juce) sim.reset(); this.show(-1); } });
+    }
+    showMenu(document.getElementById('presetName'), items, 560);
   },
 };
 // ======================================================================================
@@ -1591,7 +1628,7 @@ const table = {
     const where = user ? (t.path ? t.path.split('/').slice(0, -1).join(' / ') : '') : '';
     document.getElementById('tablePath').textContent = `${where ? where + '   ' : ''}${count ? String(index).padStart(2, '0') + ' / ' + String(count).padStart(2, '0') : ''}`;
     document.getElementById('tableCode').textContent = smp
-      ? (t.sample ? `SAMPLE // ${t.sample.root >= 0 ? noteName(t.sample.root) : 'NO PITCH'} · ${t.sample.seconds.toFixed(1)} S` : 'SAMPLE // NONE')
+      ? (t.sample ? `${Math.round(bridge.value('source')) === 1 ? 'SPECTRAL' : 'SAMPLE'} // ${t.sample.root >= 0 ? noteName(t.sample.root) : 'NO PITCH'} · ${t.sample.seconds.toFixed(1)} S` : 'SAMPLE // NONE')
       : user ? `FOLDER // ${(t.folder || '').toUpperCase()}` : `FACTORY // ${FACTORY.length} TABLES`;
     document.getElementById('tableErr').textContent = t.error || '';
     // Frames: `shown` frames of 64 points each.
@@ -1637,6 +1674,8 @@ document.addEventListener('keydown', e => {
   if (e.key === 'ArrowRight') { table.step(1); e.preventDefault(); }
 });
 
+// LOOP: END without it, A / B (and X-FADE) with it; the drawing shows the same.
+bridge.register('sample_loop', v => { document.getElementById('tableCard').dataset.loop = v > .5 ? '1' : '0'; });
 // SOURCE: the card shows the controls of the table or of the sample.
 bridge.register('source', v => {
   document.getElementById('tableCard').dataset.src = String(Math.round(v));
@@ -1722,12 +1761,23 @@ const live = {
 // ======================================================================================
 const sim = {
   t: 0, presetNames: [
-    ['BASE', 'Miroir'], ['VOIX', 'Chœur de verre'], ['VOIX', 'Robot accordé'], ['VOIX', 'Vocodeur pastel'], ['SOUFFLE', 'Flûte en FM'],
-    ['SOUFFLE', "Orgue d'air"], ['CORDES', 'Violon synthétique'], ['CORDES', 'Violoncelle sous-octave'], ['GUITARE', 'Lead synchro'],
-    ['GUITARE', 'Pluck numérique'], ['TEXTURE', 'Nuage de grains'], ['TEXTURE', 'Brume'], ['TEXTURE', 'Constellation'], ['TEXTURE', 'Bourdon fixe'],
-    ['FX', 'Plaque de Chladni'], ['FX', 'Octave dessous'], ['FX', 'Fold sauvage'], ['NOTES', 'Pluck en notes'], ['HARMONIE', 'Chœur à quatre'],
-    ['ESPACE', 'Écho cosmique'],
-    ['POLY', 'Piano de verre'], ['POLY', 'Boîte à musique'], ['POLY', 'Coton'], ['POLY', 'Bulles'], ['POLY', 'Kalimba douce'], ['POLY', 'Pad cristal'], ['POLY', 'Keys 80s'], ['POLY', 'Super saw'], ['POLY', 'Orgue rêveur'], ['POLY', 'Chœur glacé'], ['POLY', 'Pluck synthwave'], ['POLY', 'Nappe sombre'], ['POLY', 'Basse profonde'], ['POLY', 'Brouillard'], ['POLY', 'Cloches lointaines'], ['POLY', 'Éclats sombres'],
+    ['BASE', 'Miroir'], ['VOIX', 'Chœur de verre'], ['VOIX', 'Robot accordé'], ['VOIX', 'Vocodeur pastel'], ['VOIX', 'Chorale mineure'], ['VOIX', 'Voix d\'orgue'],
+    ['VOIX', 'Ange à l\'octave'], ['VOIX', 'Basse chantée'], ['VOIX', 'Voix FM'], ['VOIX', 'Talkbox'], ['VOIX', 'Murmure'], ['SOUFFLE', 'Flûte en FM'],
+    ['SOUFFLE', 'Flûte de verre'], ['SOUFFLE', 'Shakuhachi'], ['SOUFFLE', 'Orgue d\'air'], ['SOUFFLE', 'Pan au vent'], ['SOUFFLE', 'Sax numérique'], ['SOUFFLE', 'Clarinette creuse'],
+    ['SOUFFLE', 'Ocarina'], ['CORDES', 'Violon synthétique'], ['CORDES', 'Violoncelle sous-octave'], ['CORDES', 'Quatuor de verre'], ['CORDES', 'Archet granuleux'], ['CORDES', 'Ensemble 80'],
+    ['CORDES', 'Alto sombre'], ['CORDES', 'Violon fantôme'], ['CORDES', 'Contrebasse'], ['GUITARE', 'Lead synchro'], ['GUITARE', 'Pluck numérique'], ['GUITARE', 'Guitare-orgue'],
+    ['GUITARE', 'Fuzz pliée'], ['GUITARE', 'Arpège de verre'], ['GUITARE', 'Bourdon fixe'], ['GUITARE', 'Basse synthé'], ['GUITARE', 'Sitar numérique'], ['LEAD', 'Lead 8 bits'],
+    ['LEAD', 'Scie géante'], ['LEAD', 'Lead d\'Orient'], ['LEAD', 'Lead voyelle'], ['LEAD', 'Lead Messiaen'], ['LEAD', 'Lead Hirajoshi'], ['PAD', 'Nappe lydienne'],
+    ['PAD', 'Brume'], ['PAD', 'Givre'], ['PAD', 'Nappe sous-octave'], ['PAD', 'Aube'], ['PAD', 'Velours'], ['PAD', 'Cathédrale'],
+    ['PAD', 'Halo'], ['TEXTURE', 'Nuage de grains'], ['TEXTURE', 'Constellation'], ['TEXTURE', 'Poussière'], ['TEXTURE', 'Écho de soi'], ['TEXTURE', 'Gamelan'],
+    ['TEXTURE', 'Jardin de pierre'], ['TEXTURE', 'Kaléidoscope'], ['FX', 'Plaque de Chladni'], ['FX', 'Octave dessous'], ['FX', 'Fold sauvage'], ['FX', 'Robot dissonant'],
+    ['NOTES', 'Pluck en notes'], ['NOTES', 'Basse synthé'], ['NOTES', 'Lead legato'], ['NOTES', 'Piano électrique'], ['NOTES', 'Wah automatique'], ['HARMONIE', 'Tierces en mineur'],
+    ['HARMONIE', 'Octaves'], ['HARMONIE', 'Chœur à quatre'], ['HARMONIE', 'Quintes à vide'], ['ESPACE', 'Écho cosmique'], ['ESPACE', 'Vibrato chanté'], ['ESPACE', 'Glitch aléatoire'],
+    ['POLY KEYS', 'Piano de verre'], ['POLY KEYS', 'Boîte à musique'], ['POLY PAD', 'Coton'], ['POLY PLUCK', 'Bulles'], ['POLY PLUCK', 'Kalimba douce'], ['POLY PAD', 'Pad cristal'],
+    ['POLY KEYS', 'Keys 80s'], ['POLY LEAD', 'Super saw'], ['POLY KEYS', 'Orgue rêveur'], ['POLY PAD', 'Chœur glacé'], ['POLY PLUCK', 'Pluck synthwave'], ['POLY PAD', 'Nappe sombre'],
+    ['POLY BASS', 'Basse profonde'], ['POLY PAD', 'Brouillard'], ['POLY KEYS', 'Cloches lointaines'], ['POLY TEXTURE', 'Éclats sombres'], ['POLY KEYS', 'Rhodes poussiéreux'], ['POLY KEYS', 'Célesta'],
+    ['POLY KEYS', 'Clavecin de verre'], ['POLY KEYS', 'Le piano, recalé'], ['POLY PAD', 'Nappe cassette'], ['POLY PAD', 'Aurore'], ['POLY PAD', 'Pad vinyle'], ['POLY PAD', 'Cordes rêvées'],
+    ['POLY PLUCK', 'Harpe de verre'], ['POLY PLUCK', 'Marimba douce'], ['POLY BASS', 'Basse cassette'], ['POLY BASS', 'Sub rond'], ['POLY TEXTURE', 'Radio des accords'], ['POLY TEXTURE', 'Orgue d’église'],
     ['MORPH', 'Ombre de l\'entrée'], ['MORPH', 'Peau neuve'], ['MORPH', 'Aube'], ['MORPH', 'Crépuscule'], ['MATIÈRE', 'Flûte naturelle'], ['MATIÈRE', 'Cassette'],
     ['MATIÈRE', 'Vinyle chaud'], ['MATIÈRE', 'Radio lointaine'], ['MATIÈRE', 'Ampli qui ronfle'], ['MATIÈRE', 'Attaques vraies'], ['MATIÈRE', 'Souffle chanté'], ['MATIÈRE', 'Poussière']],
   start() {
@@ -1768,7 +1818,7 @@ const sim = {
         preview.push(v / 1.6);
       }
     }
-    const overview = Array.from({ length: 400 }, (_, i) => { const t = i / 399; return Math.min(1, t / .02) * (.75 + .25 * Math.exp(-t * 3)) * Math.exp(-Math.max(0, t - .85) * 25) * (.92 + .08 * Math.random()); });
+    const overview = Array.from({ length: 8000 }, (_, i) => { const t = i / 7999; return Math.min(1, t / .02) * (.75 + .25 * Math.exp(-t * 3)) * Math.exp(-Math.max(0, t - .85) * 25) * (.92 + .08 * Math.random()); });
     table.show({ name: 'Trompette (preview)', source: 'sample', folder: 'Samples', path: 'Trompette (preview).wav', index: 0, count: 1, frames, shown: frames, preview,
       sample: { root: 84, seconds: 11, loopA: .03, loopB: .17, overview } });
     if (!this.sampleLoopSet) { this.sampleLoopSet = true; bridge.set('loop_start', .03); bridge.set('loop_end', .17); }
@@ -1964,32 +2014,58 @@ const dragId = () => Math.round(bridge.value('source')) > 0 ? 'sample_start' : '
   let drag = null;
   // SAMPLE: a line near the pointer (START, END, A, B) is dragged sideways to where it is.
   const markerAt = e => {
-    if (Math.round(bridge.value('source')) !== 2 || !table.info?.sample) return null;
+    if (Math.round(bridge.value('source')) < 1 || !table.info?.sample) return null;
     const r = c.getBoundingClientRect(), x0 = r.left + SAMPLE_X0 * r.width / c.clientWidth, x1 = r.right - SAMPLE_X0 * r.width / c.clientWidth;
     let best = null, bestD = 9 * r.width / c.clientWidth;
-    for (const [id] of sampleMarkers()) { const d = Math.abs(e.clientX - (x0 + bridge.value(id) * (x1 - x0))); if (d < bestD) bestD = d, best = id; }
+    for (const [id] of sampleMarkers()) { const d = Math.abs(e.clientX - viewX(bridge.value(id), x0, x1)); if (d < bestD) bestD = d, best = id; }
     return best ? { id: best, x0, x1 } : null;
   };
   c.addEventListener('pointermove', e => { if (!drag) c.style.cursor = markerAt(e) ? 'ew-resize' : ''; });
+  const inStrip = e => {
+    if (Math.round(bridge.value('source')) < 1 || !table.info?.sample) return false;
+    const r = c.getBoundingClientRect();
+    return e.clientY > r.bottom - (STRIP + 3) * r.height / c.clientHeight;
+  };
+  const stripTo = e => {  // the strip is the whole file: centre the view where it is clicked
+    const r = c.getBoundingClientRect(), x0 = r.left + SAMPLE_X0 * r.width / c.clientWidth, x1 = r.right - SAMPLE_X0 * r.width / c.clientWidth;
+    setView(view.zoom, Math.min(1, Math.max(0, (e.clientX - x0) / (x1 - x0))), .5);
+  };
   c.addEventListener('pointerdown', e => {
     if (e.button !== 0) return;
     c.setPointerCapture(e.pointerId);
+    if (inStrip(e)) { drag = { strip: true }; stripTo(e); return; }
     const m = markerAt(e);
     drag = m ? { side: true, x0: m.x0, x1: m.x1, id: m.id } : { y: e.clientY, h: c.getBoundingClientRect().height, id: dragId() };
     bridge.drag(drag.id, true);
   });
   c.addEventListener('pointermove', e => {
     if (!drag) return;
-    if (drag.side) { bridge.set(drag.id, Math.min(1, Math.max(0, (e.clientX - drag.x0) / (drag.x1 - drag.x0)))); return; }
+    if (drag.strip) { stripTo(e); return; }
+    if (drag.side) { bridge.set(drag.id, Math.min(1, Math.max(0, viewT(e.clientX, drag.x0, drag.x1)))); return; }
     const d = drag.y - e.clientY;
     drag.y = e.clientY;
     bridge.set(drag.id, bridge.value(drag.id) + (fine(e) ? .1 : 1) * d / Math.max(120, 2 * drag.h));  // two heights: the whole table
   });
-  const end = () => { if (drag) { bridge.drag(drag.id, false); drag = null; } };
+  const end = () => { if (drag) { if (!drag.strip) bridge.drag(drag.id, false); drag = null; } };
   c.addEventListener('pointerup', end);
   c.addEventListener('pointercancel', end);
   c.addEventListener('dblclick', () => setOnce(dragId(), SPECS[dragId()].def));
-  c.addEventListener('wheel', e => { e.preventDefault(); setOnce(dragId(), bridge.value(dragId()) - Math.sign(e.deltaY) * (fine(e) ? .001 : .01)); }, { passive: false });
+  c.addEventListener('wheel', e => {
+    e.preventDefault();
+    if (Math.round(bridge.value('source')) >= 1 && table.info?.sample && (e.ctrlKey || e.altKey)) {
+      const r = c.getBoundingClientRect(), x0 = r.left + SAMPLE_X0 * r.width / c.clientWidth, x1 = r.right - SAMPLE_X0 * r.width / c.clientWidth;
+      const frac = Math.min(1, Math.max(0, (e.clientX - x0) / (x1 - x0)));
+      if (e.ctrlKey) setView(view.zoom * (e.deltaY < 0 ? 1.25 : .8), viewT(e.clientX, x0, x1), frac);  // zoom at the pointer
+      else setView(view.zoom, view.at + Math.sign(e.deltaY || e.deltaX) * .1 / view.zoom, 0);  // move along
+      return;
+    }
+    setOnce(dragId(), bridge.value(dragId()) - Math.sign(e.deltaY) * (fine(e) ? .001 : .01));
+  }, { passive: false });
+  document.querySelectorAll('#zoomBar b').forEach(b => b.addEventListener('click', () => {
+    const z = +b.dataset.z, centre = view.at + .5 / view.zoom;
+    if (z === 0) setView(1, 0, 0); else setView(view.zoom * (z > 0 ? 2 : .5), centre, .5);
+  }));
+  document.getElementById('zoomBar').addEventListener('pointerenter', () => { help.innerHTML = '<b>ZOOM</b>' + escapeHtml('+ / − / FIT, or Ctrl + wheel at the pointer; Alt + wheel or the strip at the bottom moves along the file.'); });
   hoverable(c, 'position', d => setOnce('position', bridge.value('position') + d));
 }
 
@@ -1998,7 +2074,8 @@ function drawTable() {
   g.setTransform(s, 0, 0, s, 0, 0);
   g.clearRect(0, 0, w, h);
   const sm = table.info?.sample;
-  if (Math.round(bridge.value('source')) === 2 && sm) { drawSample(g, w, h, sm); return; }
+  const src = Math.round(bridge.value('source'));
+  if (src >= 1 && sm) { drawSample(g, w, h, sm, src === 1); return; }  // SPECTRAL: the same view, in Fourier
   const frames = table.frames, n = frames.length;
   if (!n) return;
   // An oblique stack: frame 0 at the front left, the last one at the back right.
@@ -2029,24 +2106,73 @@ function drawTable() {
   g.fillText(`FRAME ${String(Math.round(positions[0] * (n - 1)) + 1).padStart(3, '0')} / ${table.info?.frames ?? n}`, w - 92, 10);
 }
 
-// SAMPLE: the sound's outline, its loop, START, and where each voice reads.
-const SAMPLE_X0 = 8;
+// SAMPLE: the sound's outline, its loop, START, and where each voice reads. ZOOM: the view is
+// [view.at, view.at + 1 / view.zoom] of the file (+ / − / FIT, Ctrl + wheel at the pointer,
+// the strip at the bottom dragged, or Alt + wheel to move along).
+const SAMPLE_X0 = 8, STRIP = 7;
+const view = { zoom: 1, at: 0 };
+function setView(zoom, anchor, frac) {  // anchor: a place in the file kept at 'frac' of the width
+  view.zoom = Math.min(64, Math.max(1, zoom));
+  view.at = Math.min(1 - 1 / view.zoom, Math.max(0, anchor - frac / view.zoom));
+  document.getElementById('zoomTxt').textContent = '×' + (view.zoom < 10 ? view.zoom.toFixed(view.zoom % 1 ? 1 : 0) : Math.round(view.zoom));
+  shownTable = null;
+}
+const viewX = (f, x0, x1) => x0 + (f - view.at) * view.zoom * (x1 - x0);
+const viewT = (x, x0, x1) => view.at + (x - x0) / (x1 - x0) / view.zoom;
 function sampleMarkers() {
   const loop = bridge.value('sample_loop') > .5, m = [['sample_start', 'START']];
   if (loop) m.push(['loop_start', 'A'], ['loop_end', 'B']); else m.push(['sample_end', 'END']);
   return m;
 }
-function drawSample(g, w, h, sm) {
-  const ov = sm.overview || [], n = ov.length, x0 = SAMPLE_X0, x1 = w - SAMPLE_X0, mid = h / 2 + 4, amp = h / 2 - 14;
-  const X = f => x0 + Math.min(1, Math.max(0, f)) * (x1 - x0);
+// SPECTRAL's Fourier view, made once per sample: a column per frame (time), a row per height,
+// the harmonics on a log scale (1 at the bottom), dark -> lilac -> white with the level.
+let specImage = null, specFor = null;
+function spectrogram(sm) {
+  if (specFor === sm && specImage) return specImage;
+  let H = sm.harmonics || 0, data = sm.spectrum, F = H ? data.length / H : 0;
+  if (!F) {  // the browser preview: the frames' own harmonics (a DFT of each shown cycle)
+    const fr = table.frames; F = fr.length; H = fr.length ? Math.floor(fr[0].length / 2) - 1 : 0; data = [];
+    let top = 1e-9; const mags = [];
+    for (const c of fr) for (let k = 1; k <= H; k++) {
+      let re = 0, im = 0; for (let i = 0; i < c.length; i++) { const p = 2 * Math.PI * k * i / c.length; re += c[i] * Math.cos(p); im -= c[i] * Math.sin(p); }
+      const a = Math.hypot(re, im); mags.push(a); top = Math.max(top, a);
+    }
+    data = mags.map(a => Math.max(0, Math.min(60, 60 + 20 * Math.log10(a / top + 1e-9))));
+  }
+  if (!F || !H) return null;
+  const rows = 96, cv = document.createElement('canvas'); cv.width = F; cv.height = rows;
+  const img = cv.getContext('2d').createImageData(F, rows), L = [[16, 15, 14], [92, 78, 160], [198, 184, 255], [246, 244, 236]];
+  for (let r = 0; r < rows; r++) {
+    const k = Math.min(H, Math.floor(Math.exp((rows - 1 - r) / (rows - 1) * Math.log(H)))) - 1;  // row -> harmonic
+    for (let f = 0; f < F; f++) {
+      const v = data[f * H + k] / 60, x = Math.min(2.999, v * v * 3), i = Math.floor(x), t = x - i, o = 4 * (r * F + f);
+      for (let c = 0; c < 3; c++) img.data[o + c] = L[i][c] + t * (L[i + 1][c] - L[i][c]);
+      img.data[o + 3] = 255;
+    }
+  }
+  cv.getContext('2d').putImageData(img, 0, 0);
+  specFor = sm; specImage = { cv, H };
+  return specImage;
+}
+function drawSample(g, w, h, sm, fourier) {
+  const ov = sm.overview || [], n = ov.length, x0 = SAMPLE_X0, x1 = w - SAMPLE_X0, mid = (h - STRIP) / 2 + 4, amp = (h - STRIP) / 2 - 14;
+  const X = f => Math.min(x1 + 2, Math.max(x0 - 2, viewX(f, x0, x1)));
+  h -= STRIP;  // the strip below: the whole file and the view
+  g.save(); g.beginPath(); g.rect(x0 - 2, 0, x1 - x0 + 4, h); g.clip();
   const sec = Math.max(.01, sm.seconds || 1), loop = bridge.value('sample_loop') > .5;
+  const sp = fourier ? spectrogram(sm) : null;
+  if (sp) {  // the Fourier view under the markers, in the same zoom
+    g.imageSmoothingEnabled = true;
+    const F = sp.cv.width, a = view.at * F, b = (view.at + 1 / view.zoom) * F;
+    g.globalAlpha = .9; g.drawImage(sp.cv, a, 0, b - a, sp.cv.height, x0, 12, x1 - x0, h - 14); g.globalAlpha = 1;
+  }
   const st = bridge.value('sample_start'), en = bridge.value('sample_end');
   g.font = '8px Plex, monospace';
   if (loop) {
     const a = Math.min(bridge.value('loop_start'), bridge.value('loop_end')), b = Math.max(bridge.value('loop_start'), bridge.value('loop_end'));
     const xf = bridge.value('loop_xfade') * Math.min(.5 / sec, (b - a) / 2, a);
     g.fillStyle = 'rgba(198,184,255,.16)'; g.fillRect(X(a), 12, X(b) - X(a), h - 16);
-    g.fillStyle = 'rgba(198,184,255,.22)'; g.fillRect(X(b - xf), 12, X(b) - X(b - xf), h - 16);  // the crossfade
+    if (!fourier) { g.fillStyle = 'rgba(198,184,255,.22)'; g.fillRect(X(b - xf), 12, X(b) - X(b - xf), h - 16); }  // the crossfade (SPECTRAL goes back and forth)
     g.fillStyle = css('--lilac'); g.fillRect(X(a), 12, 1, h - 16); g.fillRect(X(b) - 1, 12, 1, h - 16);
     g.fillText('A', X(a) + 3, 21); g.fillText('B', X(b) - 9, 21);
   } else {
@@ -2055,20 +2181,39 @@ function drawSample(g, w, h, sm) {
     g.fillText('END', Math.max(x0, X(en) - 20), 21);
   }
   // The fades: a ramp drawn on top.
-  const fin = 2 * bridge.value('sample_fade_in') ** 2 / sec, fout = loop ? 0 : 2 * bridge.value('sample_fade_out') ** 2 / sec;
+  const fin = fourier ? 0 : 2 * bridge.value('sample_fade_in') ** 2 / sec, fout = loop || fourier ? 0 : 2 * bridge.value('sample_fade_out') ** 2 / sec;
   g.strokeStyle = css('--butter'); g.globalAlpha = .7; g.beginPath();
   if (fin > 0) { g.moveTo(X(st), h - 6); g.lineTo(X(st + fin), 13); }
   if (fout > 0) { g.moveTo(X(Math.max(st, en - fout)), 13); g.lineTo(X(en), h - 6); }
   g.stroke(); g.globalAlpha = 1;
   g.strokeStyle = 'rgba(236,234,223,.42)'; g.lineWidth = 1;
   g.beginPath();
-  for (let i = 0; i < n; i++) { const x = X(i / Math.max(1, n - 1)), v = ov[i] * amp; g.moveTo(x, mid - v); g.lineTo(x, mid + v + .5); }
+  for (let px = Math.floor(x0); px <= (sp ? -1 : x1); px++) {  // each pixel: the loudest peak it covers
+    const a = viewT(px, x0, x1), b = viewT(px + 1, x0, x1);
+    if (b < 0 || a > 1) continue;
+    const i0 = Math.max(0, Math.floor(a * (n - 1))), i1 = Math.min(n - 1, Math.max(i0, Math.floor(b * (n - 1))));
+    let v = 0;
+    for (let i = i0; i <= i1; i++) v = Math.max(v, ov[i]);
+    v *= amp;
+    g.moveTo(px + .5, mid - v); g.lineTo(px + .5, mid + v + .5);
+  }
   g.stroke();
   g.fillStyle = css('--butter'); g.fillRect(X(st) - 1, 10, 2, h - 12);
   g.font = '8px Plex, monospace'; g.fillText('START', Math.min(X(st) + 4, w - 34), h - 4);
   (live.pos || []).forEach((p, v) => { g.fillStyle = v ? 'rgba(236,234,223,.45)' : INK; g.fillRect(X(p) - (v ? .5 : 1), 12, v ? 1 : 2, h - 16); });
+  g.restore();
   g.fillStyle = INK2;
   g.fillText(`${sm.root >= 0 ? noteName(sm.root) : 'NO PITCH'} · ${sm.seconds.toFixed(1)} S`, w - 76, 10);
+  if (sp) {  // the harmonics' scale
+    g.fillStyle = 'rgba(236,234,223,.55)';
+    for (const k of [1, 4, 16, 64]) if (k <= sp.H) { const y = h - 2 - Math.log(k) / Math.log(sp.H) * (h - 14); g.fillText(k === 1 ? 'H1' : String(k), x1 - 16, Math.max(20, y)); }
+    g.fillText('FOURIER', 120, 10);
+  }
+  // The strip: the whole file faint, the view bright, the voices' places.
+  const sy = h + 2, sw = x1 - x0;
+  g.fillStyle = 'rgba(236,234,223,.08)'; g.fillRect(x0, sy, sw, STRIP - 3);
+  g.fillStyle = view.zoom > 1 ? 'rgba(198,184,255,.55)' : 'rgba(198,184,255,.25)'; g.fillRect(x0 + view.at * sw, sy, Math.max(2, sw / view.zoom), STRIP - 3);
+  g.fillStyle = css('--butter'); g.fillRect(x0 + st * sw - .5, sy, 1, STRIP - 3);
 }
 
 // PITCH ROLL: the last 5 s, a row per semitone (the scale's rows lit): the played note thick,
@@ -2894,7 +3039,7 @@ function frame(now) {
   if (!bridge.juce) sim.tick(dt);
   drawReadouts();
   if (live.env !== shownEnv) { shownEnv = live.env; drawEnvelope(); }
-  const tableKey = `${table.frames.length}|${table.info?.name}|${table.info?.path}|${(live.pos || []).map(p => Math.round(p * 400)).join(',')}|${zoom}|${Math.round(bridge.value('source'))}|${['sample_start', 'sample_end', 'loop_start', 'loop_end', 'loop_xfade', 'sample_fade_in', 'sample_fade_out', 'sample_loop'].map(id => bridge.value(id).toFixed(3)).join('|')}`;
+  const tableKey = `${table.frames.length}|${table.info?.name}|${table.info?.path}|${(live.pos || []).map(p => Math.round(p * 400)).join(',')}|${zoom}|${view.zoom}|${view.at.toFixed(4)}|${Math.round(bridge.value('source'))}|${['sample_start', 'sample_end', 'loop_start', 'loop_end', 'loop_xfade', 'sample_fade_in', 'sample_fade_out', 'sample_loop'].map(id => bridge.value(id).toFixed(3)).join('|')}`;
   if (tableKey !== shownTable) { shownTable = tableKey; drawTable(); }
   drawRoll();
   tabs.lights();

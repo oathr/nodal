@@ -137,6 +137,7 @@ struct Settings {
     int quantize = 0, key = 0;
     float tune = 1.0f;       // how far QUANTIZE pulls: 0 the pitch as played, 1 on the note
     float bend = 1.0f;       // MONO: how much of the playing's pitch moves (bends, vibrato) goes on around the note's centre
+    bool pure = false;       // TRACK PURE: each note on its semitone (or the scale's degree), no bend, no vibrato, no drift
     float fixedNote = 48.0f, glideS = 0.02f;
     float rangeLow = 12.0f, rangeHigh = 108.0f;  // RANGE (MIDI notes): octaves folded inside; C0..C8 = off
     // NOTES
@@ -161,6 +162,7 @@ struct Settings {
     float breathTone = 0.0f;    // COLOR: -1 darker .. +1 brighter
     float breathFollow = 1.0f;  // COLOR: 1 the noise follows the playing, 0 a steady bed (analog noise floor)
     float breathWidth = 1.0f;   // COLOR: 0 mono .. 1 two independent channels
+    float breathSmoothS = 0.0f; // COLOR SMOOTH: the noise's level eased over this (s), its peaks rounded off
     int quality = 1;            // QUALITY: 0 ECO, 1 STANDARD, 2 HIGH, 3 ULTRA (the hop; see prepare)
     float morph = 0.0f;         // MORPH: 0 the table .. 1 the input's own harmonics (and its noise)
     int morphMode = 0;          // MorphMode
@@ -342,7 +344,8 @@ public:
         poly_.setThresholds(s.gateDb, s.polySense);
         for (auto& l : layers_) l.env.set(s.attackS, s.decayS, s.sustain, s.noteReleaseS, sampleRate_);
         colorMode_ = std::clamp(s.breathMode, 0, int(ColorMode::Count) - 1);
-        morphNow_ = s.poly ? 0.0f : std::clamp(s.morph, 0.0f, 1.0f);  // POLY: no single input to morph to
+        morphNow_ = std::clamp(s.morph, 0.0f, 1.0f);
+        breathSmoothCoef_ = s.breathSmoothS > 0.0005f ? smoothingCoef(s.breathSmoothS, sampleRate_) : 1.0f;
         wantResidual_ = ColorNoise::fromInput(colorMode_) || s.morph > 0.0f;
     }
     // The host's tempo, for DELAY SYNC.
@@ -540,11 +543,27 @@ public:
                 float l = 0.0f, r = 0.0f;
                 if (amp > 1.0e-7f) {
                     if (sm != nullptr) {
+                        // MORPH in SAMPLE: the file hands over (equal power, over the first third) to its
+                        // spectral twin, the cycle built at the place it reads (its harmonics there),
+                        // which morphs towards the input's: no two different sounds crossfaded.
+                        const float twin = std::min(1.0f, morphNow_ * 3.0f);
+                        const float keep = std::cos(0.5f * kPi * twin), take = std::sin(0.5f * kPi * twin) * kTwinGain;
                         for (int v = 0; v < layer.count; ++v) {
                             Voice& vo = layer.voices[size_t(v)];
                             const float inc = vo.incStart + (vo.incEnd - vo.incStart) * w;
                             const float g = vo.gainStart + (vo.gainEnd - vo.gainStart) * w;
-                            const float sample = readSample(vo, *sm, double(inc) * smStep, smRegion) * g;
+                            float sample = twin < 1.0f ? readSample(vo, *sm, double(inc) * smStep, smRegion) * keep : 0.0f;
+                            if (twin >= 1.0f) advanceSample(vo, *sm, double(inc) * smStep, smRegion);
+                            if (twin > 0.0f) {
+                                const float x = float(vo.phase) * float(kCycle);
+                                const int i = std::min(kCycle - 1, int(x));
+                                const float t = x - float(i);
+                                const float* c = vo.current() + i;
+                                const float* p = vo.previous() + i;
+                                const float now = hermite(c[0], c[1], c[2], c[3], t), before = hermite(p[0], p[1], p[2], p[3], t);
+                                sample += (before + w * (now - before)) * take;
+                            }
+                            sample *= g;
                             l += sample * vo.panL;
                             r += sample * vo.panR;
                             vo.advance(inc);
@@ -585,7 +604,7 @@ public:
             synthR *= synthGain;
             // MORPH: the input's own noise comes in with its harmonics (breath, consonants, bow),
             // at the synth's level against the input's, through the unvoiced parts too.
-            if (morphNow_ > 0.001f && wantResidual_) {
+            if (morphNow_ > 0.001f && wantResidual_ && !poly) {  // POLY: a chord has no single period to take out
                 const float g = morphNow_ * std::min(4.0f, level / std::max(amp_, 1.0e-6f)) * modGain;
                 synthL += residualL * g;
                 synthR += residualR * g;
@@ -639,21 +658,31 @@ public:
                     ci.inputL = dryL * inGain_, ci.inputR = dryR * inGain_;
                     ci.tone = s.breathTone;
                     ci.width = s.breathWidth;
+                    ci.smoothS = s.breathSmoothS;
                     color_.next(ci, nl, nr);
                 }
+                float b;
                 if (ColorNoise::fromInput(colorMode_)) {
-                    // The input's own noise: already at its level, the amount alone.
-                    const float b = amount * through * 4.5f;
-                    synthL += nl * b;
-                    synthR += nr * b;
+                    b = amount * through * 4.5f;  // the input's own noise: already at its level, the amount alone
                 } else {
                     // FOLLOW: the synth's level, or (0) a steady bed at -24 dBFS while the input plays.
                     const float follow = std::clamp(s.breathFollow, 0.0f, 1.0f);
                     const float bed = 0.063f * std::min(1.0f, gate * 4.0f);
-                    const float b = amount * (follow * level + (1.0f - follow) * bed) * through * 1.4142f;
-                    synthL += nl * b;
-                    synthR += nr * b;
+                    b = amount * (follow * level + (1.0f - follow) * bed) * through * 1.4142f;
                 }
+                // SMOOTH: the level fades in and out (one pole, up to 400 ms) and the noise's own peaks
+                // (crackles, pops, bursts, the input's attacks) are rounded off, more as it goes up.
+                breathGain_ += breathSmoothCoef_ * (b - breathGain_);
+                if (s.breathSmoothS > 0.0005f) {
+                    // The knee in the noise's own units: ~0.7 RMS for the made ones, the input's level for its own.
+                    const float unit = ColorNoise::fromInput(colorMode_) ? 1.4f * std::max(amp_, 1.0e-5f) : 1.0f;
+                    const float knee = unit * (2.8f - 1.6f * std::min(1.0f, s.breathSmoothS / 0.4f));
+                    const float ik = 1.0f / knee;
+                    nl /= std::sqrt(1.0f + nl * nl * ik * ik);
+                    nr /= std::sqrt(1.0f + nr * nr * ik * ik);
+                }
+                synthL += nl * breathGain_;
+                synthR += nr * breathGain_;
             }
             noiseOla_[0][size_t(noiseRead_)] = noiseOla_[1][size_t(noiseRead_)] = 0.0f;
             if (++noiseCount_ >= noiseHop_) {  // the breath's next frame (every 5.3 ms)
@@ -759,11 +788,15 @@ private:
         // MONO, as MPE: the note's centre (found over its first 40 ms, then drifting slowly) and its
         // bend around it (smoothed; a slip of the tracking far from the centre is not followed).
         float centre = 60.0f, bendNow = 0.0f, bendTarget = 0.0f;
+        float pureNote = -1000.0f;  // PURE: the semitone the note plays (it moves only 0.65 st away)
+        std::array<float, kInputHarmonics> harm{};  // POLY MORPH: the input's harmonics at this key
+        bool hasHarm = false;
         int refineHops = 0, farHops = 0, recentCount = 0;
         bool hasCentre = false;
         std::array<float, 16> recent{};  // FOLLOW: the last 80 ms of voiced pitches, for a new note
         void newCentre(float midi) {
             centre = midi;
+            pureNote = std::round(midi);
             bendNow = bendTarget = 0.0f;
             refineHops = 1;
             farHops = recentCount = 0;  // (recent: its 3 last frames, for a step)
@@ -1168,13 +1201,15 @@ private:
                            : colorMode_ == int(BreathMode::Air)    ? 0.5f
                            : colorMode_ == int(BreathMode::Whisper) ? 0.35f
                                                                     : 1.0f;
-        // A touch, not a layer: squared curve, about -10 dB under the synth at 100 %, -30 dB at 30 %.
+        // A touch, not a layer: the control in dB (40 dB of travel, even all along), about -10 dB
+        // under the synth at 100 %, -30 dB at 50 %, faded to nothing over the first 5 %.
         const float breath = std::clamp(s.breath + modBreath_, 0.0f, 1.0f);
-        breathEnd_ = 0.3f * breath * breath * (steady + (1.0f - steady) * (1.0f - periodic));
+        breathEnd_ = breathCurve(breath) * (steady + (1.0f - steady) * (1.0f - periodic));
         if (first) gateStart_ = gateEnd_, voicedStart_ = voicedEnd_, breathStart_ = breathEnd_, modGainStart_ = modGainEnd_;
 
         // The modulated controls (in their own travel, as the interface shows them).
-        formantNow_ = std::clamp(s.formant + modImprint_, 0.0f, 1.0f);
+        // SPECTRAL / SAMPLE: the file's own timbre, untouched (MORPH brings the input's in).
+        formantNow_ = s.source == int(Source::Table) ? std::clamp(s.formant + modImprint_, 0.0f, 1.0f) : 0.0f;
         {
             const float t = modSub_ != 0.0f ? std::clamp(s.subT + modSub_, 0.0f, 1.0f) : s.subT;
             subGainT_ = modSub_ == 0.0f ? s.sub : t <= 0.0f ? 0.0f : std::pow(10.0f, (-36.0f + 36.0f * t) / 20.0f);
@@ -1246,10 +1281,16 @@ private:
         const Sample* smHop = s.source != int(Source::Table) ? sampleNow_ : nullptr;
         const float detune = std::max(0.0f, s.detuneCents + modDetune_);
 
-        const float polyDetune = (1.0f - std::clamp(s.tune, 0.0f, 1.0f)) * poly_.tuningCents() * 0.01f;  // TUNE < 1: the instrument's own tuning
+        const float polyDetune = s.pure ? 0.0f : (1.0f - std::clamp(s.tune, 0.0f, 1.0f)) * poly_.tuningCents() * 0.01f;  // TUNE < 1: the instrument's own tuning
         for (int li = 0; li < (poly ? kLayers : 2); ++li) {
             Layer& layer = layers_[size_t(li)];
             if (!layer.live) continue;
+            // PURE: the semitone moves only when the centre is 0.65 st away (no flicker between two).
+            if (!poly && (layer.pureNote < -100.0f || std::abs(layer.centre - layer.pureNote) > 0.65f)) layer.pureNote = std::round(layer.centre);
+            // POLY MORPH: this key's own harmonics in the input.
+            if (poly && morphNow_ > 0.001f && layer.on)
+                layer.hasHarm = analyzer_.harmonicsAt(midiToHz(float(layer.key) + poly_.tuningCents() * 0.01f),
+                                                      layer.hasHarm ? layer.harm.data() : nullptr, layer.harm.data()) || layer.hasHarm;
             const int count = groups * unison;
             if (count != layer.count || unison != layer.unison) {
                 for (int v = layer.count; v < count; ++v) {  // new voices start fresh
@@ -1300,6 +1341,7 @@ private:
                 // RANGE, pulled towards the scale by TUNE, glided, modulated, detuned.
                 float raw = poly ? layer.noteMidi + polyDetune + s.transpose
                           : s.fixedPitch ? s.fixedNote
+                          : s.pure ? layer.pureNote + s.transpose
                           : layer.centre + std::clamp(s.bend, 0.0f, 1.0f) * layer.bendNow + s.transpose;
                 if (h >= 0) raw += s.harmony[size_t(h)].semitones;
                 float target = raw;
@@ -1317,7 +1359,7 @@ private:
                     // played note (a third is major or minor, as the key says).
                     const float lean = h >= 0 && s.quantize > 0 ? -0.15f * std::copysign(1.0f, s.harmony[size_t(h)].semitones) : 0.0f;
                     const float snapped = quantise(vo, folded + lean);
-                    target = folded + std::clamp(s.tune, 0.0f, 1.0f) * (snapped - folded);
+                    target = folded + (s.pure ? 1.0f : std::clamp(s.tune, 0.0f, 1.0f)) * (snapped - folded);  // PURE: on the degree
                 } else if (h >= 0 && s.quantize > 0) {
                     target = quantise(vo, raw - 0.15f * std::copysign(1.0f, s.harmony[size_t(h)].semitones));
                 }
@@ -1353,7 +1395,8 @@ private:
                 vo.gainStart = vo.started ? vo.gainEnd : gain;
                 vo.gainEnd = gain;
 
-                buildCycle(vo, t, frame, std::max(vo.incStart, vo.incEnd), li == current_ && v == 0);
+                const float* inputHarm = poly ? (layer.hasHarm ? layer.harm.data() : nullptr) : (frame.hasHarm ? frame.harm.data() : nullptr);
+                buildCycle(vo, t, frame, inputHarm, std::max(vo.incStart, vo.incEnd), li == current_ && v == 0);
                 if (!vo.started) {  // nothing to crossfade from: both slots hold the new cycle
                     std::copy(vo.current(), vo.current() + kCycle + 3, vo.nextSlot());
                     vo.started = true;
@@ -1427,7 +1470,7 @@ private:
 
     // One voice's cycle for the next hop: the table's frames at its position (spectral
     // crossfade), the harmonics under 0.45 x the sample rate, the input's formants, RMS 1.
-    void buildCycle(Voice& vo, const Wavetable& t, const Frame& frame, float maxInc, bool shownVoice) {
+    void buildCycle(Voice& vo, const Wavetable& t, const Frame& frame, const float* inputHarm, float maxInc, bool shownVoice) {
         NODAL_PROF(Cycle);
         const Settings& s = settings_;
         int top = std::clamp(int(0.45f / std::max(maxInc, 1.0e-6f)), 1, std::min(kHarmonics, kCycle / 2 - 1));
@@ -1441,7 +1484,7 @@ private:
         // Voices with the same moment, position and harmonic count share one cycle (with FORMANT,
         // the same note within 5 cents: the envelope is read where their harmonics are).
         const float shapeMidi = formantNow_ > 0.001f ? vo.midi : 0.0f;
-        if (lastBuilt_.frame == &frame && lastBuilt_.pos == vo.pos && lastBuilt_.top == top && lastBuilt_.cycle != nullptr &&
+        if (lastBuilt_.frame == &frame && lastBuilt_.pos == vo.pos && lastBuilt_.top == top && lastBuilt_.cycle != nullptr && lastBuilt_.harm == inputHarm &&
             std::abs(lastBuilt_.midi - shapeMidi) < 0.05f) {
             float* out = vo.nextSlot();
             std::copy(lastBuilt_.cycle, lastBuilt_.cycle + kCycle + 3, out);
@@ -1477,7 +1520,7 @@ private:
         // at the same power first (no dip in the middle); the table's phases kept (one oscillator,
         // no phases interpolated). WIPE UP morphs the low harmonics first, WIPE DOWN the high ones.
         const float morph = morphNow_;
-        if (morph > 0.001f && frame.hasHarm && energy > 1.0e-12f) {
+        if (morph > 0.001f && inputHarm != nullptr && energy > 1.0e-12f) {
             const float tableNorm = 10.0f * std::log10(energy);
             const float spread = 1.0f / float(std::max(1, std::min(top, kInputHarmonics) - 1));
             float morphed = 0.0f;
@@ -1485,7 +1528,7 @@ private:
                 Complex& c = bins_[size_t(k)];
                 const float p = 0.5f * std::norm(c);
                 const float tableDb = p > 1.0e-30f ? 10.0f * std::log10(p) - tableNorm : -200.0f;
-                const float inputDb = k <= kInputHarmonics ? frame.harm[size_t(k - 1)] : -120.0f;
+                const float inputDb = k <= kInputHarmonics ? inputHarm[size_t(k - 1)] : -120.0f;
                 float alpha = morph;
                 if (s.morphMode != 0) {
                     float x = std::min(1.0f, float(k - 1) * spread);  // 0 at the fundamental, 1 at the last measured
@@ -1510,7 +1553,7 @@ private:
         out[kCycle + 1] = wave_[0];
         out[kCycle + 2] = wave_[1];
         vo.aIsCurrent = !vo.aIsCurrent;
-        lastBuilt_ = {&frame, vo.pos, top, shaped ? vo.midi : 0.0f, vo.current()};
+        lastBuilt_ = {&frame, vo.pos, top, shaped ? vo.midi : 0.0f, vo.current(), inputHarm};
 
         if (shownVoice) {  // the first harmonics, for the Chladni plate
             float peak = 1.0e-9f;
@@ -1573,6 +1616,7 @@ private:
         int top = 0;
         float midi = 0.0f;
         const float* cycle = nullptr;
+        const float* harm = nullptr;
     };
 
     Settings settings_;
@@ -1598,7 +1642,9 @@ private:
     ColorNoise color_;
     int colorMode_ = 0;
     bool wantResidual_ = false;
-    float morphNow_ = 0.0f;
+    static float breathCurve(float t) { return t <= 0.0f ? 0.0f : 0.3f * dbToGain(-40.0f * (1.0f - t)) * std::min(1.0f, t * 20.0f); }
+    float morphNow_ = 0.0f, breathSmoothCoef_ = 1.0f, breathGain_ = 0.0f;
+    static constexpr float kTwinGain = 0.79f;  // SAMPLE MORPH: the twin's level against the file's (trumpet +1.7 dB, shofar +3 dB at 1: -2 dB between)
     float residualPeriod_ = 0.0f, residualT_ = 0.0f, residualAmt_ = 0.0f, residualCoef_ = 0.004f;
     std::array<std::vector<float>, 2> noiseOla_, delay_;
     std::array<float, kHarmonics + 1> log2k_{};

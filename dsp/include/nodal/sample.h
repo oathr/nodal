@@ -34,7 +34,7 @@ struct SampleRegion {
 struct Sample {
     static constexpr int kMips = 5;
     static constexpr float kMaxSeconds = 30.0f;
-    static constexpr int kOverview = 400;
+    static constexpr int kOverview = 8000;  // the interface zooms in up to 64 x
 
     std::string name;
     float rate = 48000.0f;    // the file's
